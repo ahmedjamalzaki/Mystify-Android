@@ -1398,7 +1398,11 @@ pub mod android_media {
             let snap = MediaSnapshot {
                 title: song.title.clone(),
                 artist: song.artist_names.clone(),
-                album: song.album.name.clone(),
+                album: song
+                    .album
+                    .as_ref()
+                    .map(|al| al.name.clone())
+                    .unwrap_or_default(),
                 art_url: song
                     .art
                     .sources
@@ -1408,8 +1412,8 @@ pub mod android_media {
                 is_playing: a.is_playing(),
                 position_ms: a.position_ms.min(a.duration_ms),
                 duration_ms: a.duration_ms,
-                can_next: a.can_next,
-                can_prev: a.can_prev,
+                can_next: !a.upcoming.is_empty() || a.context_len > 1,
+                can_prev: a.context_index > 0 || a.position_ms > 3000 || a.context_len > 1,
             };
             if self.active
                 && !should_sync(

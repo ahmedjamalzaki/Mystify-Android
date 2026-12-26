@@ -44,6 +44,7 @@ windows-registry = "0.101"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["game-activity"] }
+libc = "0.2"
 rquickjs = { version = "0.15", default-features = false, features = ["std", "bindgen"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

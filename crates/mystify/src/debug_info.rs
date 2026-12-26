@@ -81,6 +81,35 @@ impl Desk {
     }
 }
 
+#[cfg(target_os = "android")]
+fn system() -> System {
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    let field = |text: &str, key: &str| {
+        Some(
+            text.lines()
+                .find_map(|l| l.strip_prefix(key))?
+                .trim_matches([' ', '\t', ':', '"', '\''])
+                .to_owned(),
+        )
+    };
+    let bytes = |text: &str, key: &str| {
+        Some(field(text, key)?.strip_suffix(" kB")?.parse::<u64>().ok()? * 1024)
+    };
+    let memory = read("/proc/meminfo");
+    System {
+        os: Some(format!(
+            "Android, kernel {}",
+            known(Some(read("/proc/sys/kernel/osrelease").trim()))
+        )),
+        cpu: field(&read("/proc/cpuinfo"), "Hardware")
+            .or_else(|| field(&read("/proc/cpuinfo"), "model name")),
+        ram: bytes(&memory, "MemTotal"),
+        ram_available: bytes(&memory, "MemAvailable"),
+        ram_used: bytes(&read("/proc/self/status"), "VmRSS"),
+        processes: None,
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn system() -> System {
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
