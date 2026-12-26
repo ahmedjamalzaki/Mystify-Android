@@ -667,7 +667,7 @@ impl Desk {
         if finder {
             let lib_rect = rect(s.left() + gap, top, lib_btn_w, 42.);
             Panel::new("mobile-lib-btn", lib_rect).padding(0.).corner(Corner::Capsule).show(ctx, |ui| {
-                if icon(ui, "mobile-lib-toggle", lib_rect, Icon::Music, tr("Library"), self.v.library_open) {
+                if icon(ui, "mobile-lib-toggle", lib_rect, Icon::Library, tr("Library"), self.v.library_open) {
                     self.v.library_open = !self.v.library_open;
                 }
             });
@@ -714,7 +714,7 @@ impl Desk {
                 if icon(ui, "mobile-play", sub(bar_rect, bar_rect.width() - 84., 12., 38., 40.), play_icon, tr("Play / Pause"), false) {
                     self.toggle();
                 }
-                if icon(ui, "mobile-next", sub(bar_rect, bar_rect.width() - 44., 12., 38., 40.), Icon::Next, tr("Next"), false) {
+                if icon(ui, "mobile-next", sub(bar_rect, bar_rect.width() - 44., 12., 38., 40.), Icon::SkipForward, tr("Next"), false) {
                     self.skip(1);
                 }
             });
@@ -723,9 +723,9 @@ impl Desk {
                 let tw = (nav_rect.width() - 8.) / 4.;
                 let tabs = [
                     (0, Icon::Home, tr("Home"), matches!(self.route, Route::Home(_))),
-                    (1, Icon::Music, tr("Library"), self.v.library_open),
+                    (1, Icon::Library, tr("Library"), self.v.library_open),
                     (2, Icon::Lyrics, tr("Lyrics"), self.v.pane == Pane::Lyrics),
-                    (3, Icon::Settings, tr("Settings"), self.route == Route::Settings),
+                    (3, Icon::Gear, tr("Settings"), self.route == Route::Settings),
                 ];
                 for (idx, ic, label, active) in tabs {
                     let r = sub(nav_rect, 4. + idx as f32 * tw, 4., tw, nav_rect.height() - 8.);
