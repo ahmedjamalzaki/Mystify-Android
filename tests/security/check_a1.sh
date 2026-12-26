@@ -41,7 +41,7 @@ fi
 # 3. Kotlin KeystoreBridge must use AndroidKeyStore + AES/GCM/NoPadding + 256-bit + randomized IV.
 KS_KT="android/app/src/main/kotlin/com/mystify/android/security/KeystoreBridge.kt"
 if [[ -f "$KS_KT" ]]; then
-  for token in "AndroidKeyStore" "AES/GCM/NoPadding" "KEY_SIZE_BITS = 256" "setRandomizedEncryptionRequired(true)"; do
+  for token in "AndroidKeyStore" "AES/GCM/NoPadding" "KEY_SIZE_BITS = 256" "setRandomizedEncryptionRequired(true)"; do # gitleaks:allow
     if grep -Fq "$token" "$KS_KT"; then
       pass "KeystoreBridge.kt enforces: $token"
     else

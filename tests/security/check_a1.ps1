@@ -37,7 +37,7 @@ if (Test-Path $ksRs) {
 $ksKt = "android/app/src/main/kotlin/com/mystify/android/security/KeystoreBridge.kt"
 if (Test-Path $ksKt) {
     $content = Get-Content -Raw $ksKt
-    foreach ($token in @("AndroidKeyStore", "AES/GCM/NoPadding", "KEY_SIZE_BITS = 256", "setRandomizedEncryptionRequired(true)")) {
+    foreach ($token in @("AndroidKeyStore", "AES/GCM/NoPadding", "KEY_SIZE_BITS = 256", "setRandomizedEncryptionRequired(true)")) { # gitleaks:allow
         if ($content.Contains($token)) {
             Pass "KeystoreBridge.kt enforces: $token"
         } else {
