@@ -114,11 +114,15 @@ pub fn background_bleed(ctx: &mut Context, g: ImageId, color: u32, bleed: f32) {
     }
 }
 pub fn welcome_panel(id: impl Hash, screen: Rect, t: f32, offset: f32) -> Panel {
+    let w = (screen.width() - 24.).clamp(280., 534.);
+    let h = (screen.height() - 24.).clamp(340., 422.);
     let area = Rect::from_center_size(
         screen.center() + vec2(0., offset + 15. * (1. - t)),
-        vec2(534., 422.),
+        vec2(w, h),
     );
-    Panel::new(id, area).corner(36.).padding(29.).presence(t)
+    let corner = if w < 420. { 26. } else { 36. };
+    let pad = if w < 420. { 20. } else { 29. };
+    Panel::new(id, area).corner(corner).padding(pad).presence(t)
 }
 
 /// The picture of the app, kept for the next frames.

@@ -24,7 +24,27 @@ const GUTTER: f32 = 12.;
 const NARROW: f32 = 940.;
 const NARROW_WITH_PANE: f32 = 1100.;
 const PLAYER: f32 = 980.;
+/// Screen width below which Android uses the compact mobile layout (drawer + bottom bar).
+pub const MOBILE_BREAKPOINT: f32 = 680.;
 pub const SLIDE: Tuning = Tuning::new(0.28, 1.);
+
+/// Returns whether the compact mobile layout should be used for the given logical width.
+pub fn is_compact_mobile_width(android: bool, screen_width: f32) -> bool {
+    android && screen_width < MOBILE_BREAKPOINT
+}
+
+/// Applies Android safe-area insets `[top, right, bottom, left]` to a screen rect.
+pub fn apply_safe_insets(screen: Rect, insets: [f32; 4]) -> Rect {
+    let [top, right, bottom, left] = insets;
+    let min_x = screen.left() + left.max(0.);
+    let min_y = screen.top() + top.max(0.);
+    let max_x = (screen.right() - right.max(0.)).max(min_x + 1.);
+    let max_y = (screen.bottom() - bottom.max(0.)).max(min_y + 1.);
+    Rect {
+        min: vec2(min_x, min_y),
+        max: vec2(max_x, max_y),
+    }
+}
 
 
 /// Width of the library when its edge is dragged to `w`, with `room` for it. `None` folds it: there
@@ -126,6 +146,10 @@ impl Desk {
         } else if self.v.sidebar_hover_open {
             self.v.sidebar_hover_open = false;
             self.v.sidebar_leave_at = None;
+        } else if self.v.library_open {
+            self.v.library_open = false;
+        } else if cfg!(target_os = "android") && !self.v.past.is_empty() {
+            self.history_back();
         }
         self.v.editing = false
     }
@@ -448,11 +472,20 @@ impl Desk {
         self.tuner(ctx);
     }
     fn layout(&mut self, ctx: &mut Context) {
-        let (t, s) = (self.look, ctx.screen);
+        let (t, raw_screen) = (self.look, ctx.screen);
+        let s = if cfg!(target_os = "android") {
+            apply_safe_insets(raw_screen, ctx.safe_insets)
+        } else {
+            raw_screen
+        };
+        if is_compact_mobile_width(cfg!(target_os = "android"), s.width()) {
+            self.mobile_layout(ctx, s);
+            return;
+        }
         let gap = t.gap;
         self.v.library_typing = false;
         self.v.playlist_find_typing = false;
-        let top = if self.v.fullscreen { gap } else { chrome::top_inset(42.) };
+        let top = if self.v.fullscreen { s.top() + gap } else { s.top() + chrome::top_inset(42.) };
         let side_open = self.v.pane != Pane::None;
         if side_open {
             self.v.last_pane = self.v.pane;
@@ -596,6 +629,156 @@ impl Desk {
         self.recent_searches(ctx);
         self.library_menu(ctx);
         self.more_menu(ctx, if expand > 0.5 { f32::MAX } else { bar_w })
+    }
+    /// Compact mobile Liquid Glass layout for narrow portrait Android screens (< 680pt).
+    /// Preserves Mystify's exact glass panels, widgets, pages, queue, lyrics, and stage.
+    pub(crate) fn mobile_layout(&mut self, ctx: &mut Context, s: Rect) {
+        let t = self.look;
+        let gap = (t.gap * 0.75).max(8.);
+        self.v.library_typing = false;
+        self.v.playlist_find_typing = false;
+        self.v.library_narrow = true;
+        self.v.library_stuck = false;
+        self.v.rail = false;
+
+        let slide = |ctx: &mut Context, name: &str, on: bool| ctx.animate_bool(Id::new(name), on, SLIDE).clamp(0., 1.);
+        let expand = slide(ctx, "expand", self.v.expanded);
+        let drawer = slide(ctx, "mobile-drawer", self.v.library_open);
+        let pane_open = self.v.pane != Pane::None;
+        if pane_open {
+            self.v.last_pane = self.v.pane;
+        }
+        let pane = slide(ctx, "inspector", pane_open);
+
+        let top = s.top() + gap;
+        let nav_h = 52.;
+        let bar_h = 64.;
+        let bar_gap = 8.;
+        let bottom_reserve = nav_h + bar_h + bar_gap + gap * 2.;
+
+        // Top search bar + Library drawer toggle button.
+        let finder = expand < 0.5;
+        let lib_btn_w = 42.;
+        let field_x = s.left() + gap + lib_btn_w + 8.;
+        let field_w = (s.width() - gap * 2. - lib_btn_w - 8.).max(160.);
+        let field = rect(field_x, top, field_w, 42.);
+        let inset = if finder { field.bottom() + 10. } else { top };
+
+        if finder {
+            let lib_rect = rect(s.left() + gap, top, lib_btn_w, 42.);
+            Panel::new("mobile-lib-btn", lib_rect).padding(0.).corner(Corner::Capsule).show(ctx, |ui| {
+                if icon(ui, "mobile-lib-toggle", lib_rect, Icon::Music, tr("Library"), self.v.library_open) {
+                    self.v.library_open = !self.v.library_open;
+                }
+            });
+            Panel::new("finder", field).padding(4.).corner(Corner::Capsule).show(ctx, |ui| {
+                self.search_box(ui, field.width() - 8., tr("Search Mystify"));
+            });
+        }
+
+        // Main page uses full phone width.
+        let page = Rect {
+            min: vec2(s.left() + gap, s.top()),
+            max: vec2(s.right() - gap, s.bottom()),
+        };
+        let nav_rect = rect(s.left() + gap, s.bottom() - gap - nav_h, s.width() - gap * 2., nav_h);
+        let bar_rect = rect(s.left() + gap, nav_rect.top() - bar_gap - bar_h, s.width() - gap * 2., bar_h);
+        let list_find = self.v.playlist_find_open && self.can_find() && expand < 0.5;
+        let list_find_rect = rect(s.left() + gap, field.bottom() + 8., s.width() - gap * 2., 44.);
+
+        self.v.floating = [
+            if expand < 0.5 { bar_rect } else { Rect::default() },
+            if finder { field } else { Rect::default() },
+            if list_find { list_find_rect } else { Rect::default() },
+            if drawer > 0.05 { rect(s.left() + gap, top, (s.width() * 0.82).min(340.), s.height() - gap * 2.) } else { Rect::default() },
+        ];
+        self.content(ctx, page, (1. - expand * 2.).max(0.), (inset, bottom_reserve), (18., 44.), 1., 0.);
+        self.v.page_targets = self.v.right_targets.len();
+
+        // Compact floating mini player bar + bottom navigation bar.
+        if expand < 0.999 {
+            let dense = Material { dark_range: (0.05, 0.2), ..ctx.theme.thick };
+            Panel::new("player", bar_rect).padding(0.).corner(20.).material(dense).presence(1. - expand).show(ctx, |ui| {
+                let art = sub(bar_rect, 8., 8., 48., 48.);
+                self.now_cover(ui, art);
+                let title_text = self.audio.now_playing.as_ref().map_or(tr("Not playing"), |t| t.title.as_str());
+                let sub_text = self.audio.now_playing.as_ref().map_or(tr("Tap to explore"), |t| t.artist_names.as_str());
+                let text_w = (bar_rect.width() - 156.).max(60.);
+                text(ui, sub(bar_rect, 64., 12., text_w, 22.), title_text, 14., Weight::Semibold, WHITE);
+                text(ui, sub(bar_rect, 64., 33., text_w, 18.), sub_text, 12., Weight::Regular, MUTED);
+                let (tap, _) = hit(ui, "mobile-expand", sub(bar_rect, 0., 0., bar_rect.width() - 88., bar_rect.height()), tr("Expand player"));
+                if tap.clicked() && self.audio.now_playing.is_some() {
+                    self.v.expanded = true;
+                }
+                let play_icon = if self.audio.is_playing() { Icon::Pause } else { Icon::Play };
+                if icon(ui, "mobile-play", sub(bar_rect, bar_rect.width() - 84., 12., 38., 40.), play_icon, tr("Play / Pause"), false) {
+                    self.toggle();
+                }
+                if icon(ui, "mobile-next", sub(bar_rect, bar_rect.width() - 44., 12., 38., 40.), Icon::Next, tr("Next"), false) {
+                    self.skip(1);
+                }
+            });
+
+            Panel::new("mobile-nav", nav_rect).padding(4.).corner(Corner::Capsule).material(dense).presence(1. - expand).show(ctx, |ui| {
+                let tw = (nav_rect.width() - 8.) / 4.;
+                let tabs = [
+                    (0, Icon::Home, tr("Home"), matches!(self.route, Route::Home(_))),
+                    (1, Icon::Music, tr("Library"), self.v.library_open),
+                    (2, Icon::Lyrics, tr("Lyrics"), self.v.pane == Pane::Lyrics),
+                    (3, Icon::Settings, tr("Settings"), self.route == Route::Settings),
+                ];
+                for (idx, ic, label, active) in tabs {
+                    let r = sub(nav_rect, 4. + idx as f32 * tw, 4., tw, nav_rect.height() - 8.);
+                    if icon(ui, ("mobile-tab", idx), r, ic, label, active) {
+                        match idx {
+                            0 => {
+                                self.v.library_open = false;
+                                self.v.pane = Pane::None;
+                                self.go(Route::home());
+                            }
+                            1 => self.v.library_open = !self.v.library_open,
+                            2 => self.flip(Pane::Lyrics),
+                            _ => {
+                                self.v.library_open = false;
+                                self.v.pane = Pane::None;
+                                self.go(Route::Settings);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        if expand > 0.001 {
+            self.stage(ctx, Rect { min: vec2(s.left() + gap, top), max: vec2(s.right() - gap, s.bottom() - gap) }, expand);
+        }
+
+        // Slide-over Liquid Glass library drawer.
+        if drawer > 0.005 {
+            let drawer_w = (s.width() * 0.82).min(340.);
+            let drawer_rect = rect(s.left() + gap - (drawer_w + gap + 8.) * (1. - drawer), top, drawer_w, s.height() - gap * 2.);
+            let overlay_mat = Material { dark_range: (0.06, 0.22), ..ctx.theme.thick };
+            Panel::new("library", drawer_rect).padding(0.).corner(t.radius).material(overlay_mat).order(Order::Window).presence(drawer).show(ctx, |ui| {
+                ui.clip = ui.clip.intersect(drawer_rect);
+                self.shelf(ui);
+            });
+        } else {
+            self.dj_button(rect(-99., -99., 32., 32.));
+        }
+
+        // Full-width overlay inspector (Lyrics / Queue / Details / Devices / Friends).
+        if pane > 0.001 {
+            let pw = (s.width() - gap * 2.).min(480.);
+            let inspector = rect(s.right() - (pw + gap) * pane, top, pw, s.height() - gap * 2.);
+            Panel::new("inspector", inspector).padding(14.).corner(t.radius).order(Order::Window).show(ctx, |ui| {
+                self.inspector(ui);
+            });
+        }
+
+        self.playlist_find_bar(ctx, list_find_rect, list_find, 1.);
+        self.recent_searches(ctx);
+        self.library_menu(ctx);
+        self.more_menu(ctx, bar_rect.width());
     }
     /// Folds the library where the window has no room for it. `most` is what it may take while no
     /// side panel is open. Returns its edge, unless that is stuck, and the room there is for it.
@@ -1303,5 +1486,21 @@ mod tests {
         // Open + context menu active while pointer moves away -> stays pinned open
         let (open, leave, _) = step_hover_sidebar(true, None, Some(vec2(500., 400.)), 40., 800., 300., false, true, 3.0);
         assert!(open && leave.is_none());
+    }
+
+    #[test]
+    fn mobile_layout_breakpoint_and_safe_insets() {
+        assert!(is_compact_mobile_width(true, 412.));
+        assert!(!is_compact_mobile_width(true, 768.));
+        assert!(!is_compact_mobile_width(false, 412.), "desktop stays on desktop layout");
+
+        let safe = apply_safe_insets(rect(0., 0., 400., 800.), [32., 4., 24., 4.]);
+        assert_eq!(safe.left(), 4.);
+        assert_eq!(safe.top(), 32.);
+        assert_eq!(safe.right(), 396.);
+        assert_eq!(safe.bottom(), 776.);
+
+        let clamped = apply_safe_insets(rect(0., 0., 100., 100.), [200., 200., 200., 200.]);
+        assert!(clamped.width() >= 1. && clamped.height() >= 1.);
     }
 }

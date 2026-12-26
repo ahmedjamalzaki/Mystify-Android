@@ -37,11 +37,20 @@ fn slab(id: &str, a: Rect, radius: f32, has_bg: bool) -> Panel {
 
 impl Desk {
     pub fn spotify_layout(&mut self, ctx: &mut Context) {
-        let (t, s) = (self.look, ctx.screen);
+        let (t, raw_screen) = (self.look, ctx.screen);
+        let s = if cfg!(target_os = "android") {
+            shell::apply_safe_insets(raw_screen, ctx.safe_insets)
+        } else {
+            raw_screen
+        };
+        if shell::is_compact_mobile_width(cfg!(target_os = "android"), s.width()) {
+            self.mobile_layout(ctx, s);
+            return;
+        }
         let gap = t.gap;
         self.v.library_typing = false;
         self.v.playlist_find_typing = false;
-        let strip = if self.v.fullscreen { 0. } else { chrome::top_inset(34.) };
+        let strip = if self.v.fullscreen { s.top() } else { s.top() + chrome::top_inset(34.) };
         let song = self.audio.now_playing.clone();
         let mix_editor = self.mixer.editor.is_some();
         let (mix_t, mix_full) = if mix_editor { self.mix_panel_motion(ctx) } else { (0., 0.) };

@@ -1,9 +1,11 @@
 //! Android JNI bridge connecting `com.mystify.android.NativeBridge`,
-//! `KeystoreBridge`, and `AndroidPlatformBridge` to Rust core and `rust-glass`.
+//! `KeystoreBridge`, `AndroidPlatformBridge`, and `MediaServiceBridge`
+//! to `mystify`, `mystify-core`, and `rust-glass`.
 
 use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JObject, JString, JValue};
-use jni::sys::{jboolean, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::{JNIEnv, JavaVM};
+use mystify::android_media::{self, AndroidMediaCommand, AndroidMediaHooks, MediaSnapshot};
 use mystify_core::login::keystore::{self, KeystoreProvider};
 use mystify_core::playplay::PlayPlayEngine;
 use rust_glass::android_hooks::{self, AndroidPlatformHooks};
@@ -18,9 +20,11 @@ static JVM: OnceLock<JavaVM> = OnceLock::new();
 // native-attached threads on Android ART cannot FindClass app classes directly.
 static KEYSTORE_CLASS_REF: OnceLock<GlobalRef> = OnceLock::new();
 static PLATFORM_CLASS_REF: OnceLock<GlobalRef> = OnceLock::new();
+static MEDIA_CLASS_REF: OnceLock<GlobalRef> = OnceLock::new();
 
 const KEYSTORE_CLASS: &str = "com/mystify/android/security/KeystoreBridge";
 const PLATFORM_CLASS: &str = "com/mystify/android/platform/AndroidPlatformBridge";
+const MEDIA_CLASS: &str = "com/mystify/android/media/MediaServiceBridge";
 const ANDROID_LOG_INFO: c_int = 4;
 
 extern "C" {
@@ -200,10 +204,78 @@ impl AndroidPlatformHooks for JniAndroidPlatformHooks {
     }
 }
 
+struct JniAndroidMediaHooks;
+
+impl AndroidMediaHooks for JniAndroidMediaHooks {
+    fn sync_state(&self, s: &MediaSnapshot) {
+        let Some(vm) = JVM.get() else { return };
+        let Some(cls_ref) = MEDIA_CLASS_REF.get() else { return };
+        let Ok(mut env) = vm.attach_current_thread() else { return };
+        let Ok(jtitle) = env.new_string(&s.title) else { return };
+        let Ok(jartist) = env.new_string(&s.artist) else { return };
+        let Ok(jalbum) = env.new_string(&s.album) else { return };
+        let Ok(jart) = env.new_string(&s.art_url) else { return };
+        let (otitle, oartist, oalbum, oart) = (
+            JObject::from(jtitle),
+            JObject::from(jartist),
+            JObject::from(jalbum),
+            JObject::from(jart),
+        );
+        let cls = <&JClass>::from(cls_ref.as_obj());
+        let res = env.call_static_method(
+            cls,
+            "syncState",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZJJZZ)V",
+            &[
+                JValue::Object(&otitle),
+                JValue::Object(&oartist),
+                JValue::Object(&oalbum),
+                JValue::Object(&oart),
+                JValue::Bool(if s.is_playing { JNI_TRUE } else { JNI_FALSE }),
+                JValue::Long(s.position_ms as i64),
+                JValue::Long(s.duration_ms as i64),
+                JValue::Bool(if s.can_next { JNI_TRUE } else { JNI_FALSE }),
+                JValue::Bool(if s.can_prev { JNI_TRUE } else { JNI_FALSE }),
+            ],
+        );
+        if res.is_err() {
+            clear_java_exception(&mut env);
+        }
+    }
+
+    fn stop(&self) {
+        let Some(vm) = JVM.get() else { return };
+        let Some(cls_ref) = MEDIA_CLASS_REF.get() else { return };
+        let Ok(mut env) = vm.attach_current_thread() else { return };
+        let cls = <&JClass>::from(cls_ref.as_obj());
+        if env.call_static_method(cls, "stopService", "()V", &[]).is_err() {
+            clear_java_exception(&mut env);
+        }
+    }
+}
+
+fn cache_class_ref(
+    env: &mut JNIEnv<'_>,
+    slot: &OnceLock<GlobalRef>,
+    name: &str,
+) -> Result<(), String> {
+    if slot.get().is_none() {
+        let cls = env
+            .find_class(name)
+            .map_err(|e| format!("find_class({name}): {e}"))?;
+        let gref = env
+            .new_global_ref(cls)
+            .map_err(|e| format!("new_global_ref({name}): {e}"))?;
+        let _ = slot.set(gref);
+    }
+    Ok(())
+}
+
 fn init_inner(
     env: &mut JNIEnv<'_>,
     files_dir: JString<'_>,
     cache_dir: JString<'_>,
+    device_model: JString<'_>,
 ) -> Result<(), String> {
     let files: String = env
         .get_string(&files_dir)
@@ -213,6 +285,10 @@ fn init_inner(
         .get_string(&cache_dir)
         .map_err(|e| format!("cache_dir: {e}"))?
         .into();
+    let model: String = env
+        .get_string(&device_model)
+        .map_err(|e| format!("device_model: {e}"))?
+        .into();
 
     // Note: android-activity initializes ndk_context automatically before android_main.
     // Re-initializing it here would cause a double-init panic.
@@ -220,31 +296,18 @@ fn init_inner(
         let vm = env.get_java_vm().map_err(|e| format!("get_java_vm: {e}"))?;
         let _ = JVM.set(vm);
     }
-    if KEYSTORE_CLASS_REF.get().is_none() {
-        let cls = env
-            .find_class(KEYSTORE_CLASS)
-            .map_err(|e| format!("find_class({KEYSTORE_CLASS}): {e}"))?;
-        let gref = env
-            .new_global_ref(cls)
-            .map_err(|e| format!("new_global_ref({KEYSTORE_CLASS}): {e}"))?;
-        let _ = KEYSTORE_CLASS_REF.set(gref);
-    }
-    if PLATFORM_CLASS_REF.get().is_none() {
-        let cls = env
-            .find_class(PLATFORM_CLASS)
-            .map_err(|e| format!("find_class({PLATFORM_CLASS}): {e}"))?;
-        let gref = env
-            .new_global_ref(cls)
-            .map_err(|e| format!("new_global_ref({PLATFORM_CLASS}): {e}"))?;
-        let _ = PLATFORM_CLASS_REF.set(gref);
-    }
+    cache_class_ref(env, &KEYSTORE_CLASS_REF, KEYSTORE_CLASS)?;
+    cache_class_ref(env, &PLATFORM_CLASS_REF, PLATFORM_CLASS)?;
+    cache_class_ref(env, &MEDIA_CLASS_REF, MEDIA_CLASS)?;
 
+    mystify::set_device_name(model);
     mystify_core::user_data::set_storage_dirs(
         PathBuf::from(files).join("mystify"),
         PathBuf::from(cache).join("mystify"),
     );
     keystore::register_provider(Arc::new(JniKeystoreProvider));
     android_hooks::register_android_hooks(Arc::new(JniAndroidPlatformHooks));
+    android_media::register_media_hooks(Arc::new(JniAndroidMediaHooks));
     Ok(())
 }
 
@@ -294,8 +357,9 @@ pub extern "system" fn Java_com_mystify_android_NativeBridge_nativeInit(
     _app_context: JObject<'_>,
     files_dir: JString<'_>,
     cache_dir: JString<'_>,
+    device_model: JString<'_>,
 ) -> jboolean {
-    match init_inner(&mut env, files_dir, cache_dir) {
+    match init_inner(&mut env, files_dir, cache_dir, device_model) {
         Ok(()) => JNI_TRUE,
         Err(_) => {
             clear_java_exception(&mut env);
@@ -322,4 +386,21 @@ pub extern "system" fn Java_com_mystify_android_NativeBridge_nativeSelfTest(
     env.new_string(run_self_test())
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_mystify_android_NativeBridge_nativeMediaCommand(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    opcode: jint,
+    arg: jlong,
+) -> jboolean {
+    let Some(cmd) = AndroidMediaCommand::from_opcode(opcode, arg) else {
+        return JNI_FALSE;
+    };
+    if android_media::dispatch_command(cmd) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }

@@ -78,10 +78,47 @@ pub fn cards(ui: &mut Ui, a: Rect, on: Option<Skin>) -> Option<Skin> {
 }
 /// The first thing a new listener sees.
 pub fn choose(ctx: &mut Context) -> Option<Skin> {
-    let s = ctx.screen;
-    let w = (s.width() - 64.).min(820.);
+    let [top, right, bottom, left] = ctx.safe_insets;
+    let safe = Rect {
+        min: vec2(ctx.screen.left() + left, ctx.screen.top() + top),
+        max: vec2(ctx.screen.right() - right, ctx.screen.bottom() - bottom),
+    };
+    if safe.width() < 560. {
+        let w = (safe.width() - 32.).clamp(260., 400.);
+        let card_h = ((w - 24.) * 0.44 + 86.).clamp(150., 220.);
+        let gap = 14.;
+        let header_h = 84.;
+        let total_h = header_h + card_h * 2. + gap;
+        let area = Rect::from_center_size(safe.center(), vec2(w, total_h.min(safe.height() - 16.)));
+        return region(ctx, "choose-skin", area, |ui| {
+            center(ui, sub(area, 0., 0., w, 38.), tr("How should Mystify look?"), 24., Weight::Bold, WHITE);
+            center(ui, sub(area, 0., 40., w, 24.), tr("You can switch at any time in Settings."), 14., Weight::Regular, MUTED);
+            let mut picked = None;
+            for (n, (skin, name)) in Skin::ALL.into_iter().enumerate() {
+                let b = sub(area, 0., header_h + n as f32 * (card_h + gap), w, card_h);
+                let (r, h) = hit(ui, ("skin", n), b, name);
+                ui.painter().fill(b, 14., Color::white(0.07 + 0.05 * h));
+                ui.painter().stroke(b, 14., 2., accent_color().fade(h * 0.5));
+                let pic_h = (card_h - 76.).max(72.);
+                let pic = sub(b, 12., 12., w - 24., pic_h);
+                preview(ui, pic, skin);
+                let what = match skin {
+                    Skin::Spotify => tr("Looks like the desktop app. Lightest on the GPU."),
+                    Skin::Glass => tr("Blurred glass over the artwork."),
+                };
+                text(ui, sub(b, 14., pic_h + 18., w - 28., 22.), name, 16., Weight::Bold, WHITE);
+                let l = clamp(ui, what, 13., Weight::Regular, w - 28., 2);
+                ui.painter().text(vec2(b.left() + 14., pic.bottom() + 30.), &l, muted_color());
+                if r.clicked() {
+                    picked = Some(skin);
+                }
+            }
+            picked
+        });
+    }
+    let w = (safe.width() - 64.).min(820.);
     let h = cards_height(w);
-    let area = Rect::from_center_size(s.center(), vec2(w, h + 104.));
+    let area = Rect::from_center_size(safe.center(), vec2(w, h + 104.));
     region(ctx, "choose-skin", area, |ui| {
         center(ui, sub(area, 0., 0., w, 44.), tr("How should Mystify look?"), 32., Weight::Bold, WHITE);
         center(ui, sub(area, 0., 48., w, 24.), tr("You can switch at any time in Settings."), 15., Weight::Regular, MUTED);

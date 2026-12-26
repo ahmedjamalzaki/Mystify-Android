@@ -1,9 +1,9 @@
-//! Android native bridge crate for Mystify.
+//! Android native bridge crate for Mystify (`v0.1.0-alpha.1`).
 //!
-//! Alpha A2 integrates `vendor/rust-glass` natively through Android `GameActivity`,
-//! Vulkan/GLES3 surface lifecycle management, JNI hooks (clipboard, IME, Chrome
-//! Custom Tabs, safe-area insets), and the A1 core stack (`rustls`, Keystore,
-//! `cpal`/AAudio, PlayPlay VM).
+//! Alpha A3 launches the full `crates/mystify` application natively on Android
+//! `GameActivity` with mobile-responsive Liquid Glass & Flat layouts, Chrome
+//! Custom Tabs OAuth sign-in, `MystifyMediaService` foreground playback controls,
+//! hardware-backed Keystore encryption, `rustls` TLS, and `cpal`/AAudio.
 
 #[cfg(target_os = "android")]
 mod android_jni;
@@ -12,7 +12,7 @@ mod android_ui;
 
 pub const APP_NAME: &str = "Mystify";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const ANDROID_STAGE: &str = "alpha-a2";
+pub const ANDROID_STAGE: &str = "alpha-a3";
 
 /// Returns a short diagnostic string describing the linked Mystify core.
 pub fn bridge_summary() -> String {
@@ -30,15 +30,16 @@ mod tests {
     fn metadata_is_populated() {
         assert_eq!(APP_NAME, "Mystify");
         assert!(!APP_VERSION.is_empty());
-        assert_eq!(ANDROID_STAGE, "alpha-a2");
+        assert_eq!(ANDROID_STAGE, "alpha-a3");
         assert!(bridge_summary().contains(APP_VERSION));
     }
 
     #[test]
-    fn core_crates_link_cleanly() {
+    fn core_and_app_crates_link_cleanly() {
         assert!(mystify_proto::endpoints::SPCLIENT_BASE.starts_with("https://"));
         assert!(mystify_core::login::DEFAULT_SCOPES.contains("streaming"));
         assert!(mystify_player::EQ_BANDS > 0);
+        mystify::set_device_name("Pixel 9 Pro".into());
     }
 
     #[test]

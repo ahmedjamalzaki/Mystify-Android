@@ -2,7 +2,7 @@
 //! Now Playing / remote commands.
 #[cfg(windows)]
 use super::*;
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
 use super::*;
 
 #[cfg(windows)]
@@ -1205,12 +1205,293 @@ mod macos {
 #[cfg(target_os = "macos")]
 pub use macos::Media;
 
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+#[cfg(any(target_os = "android", test))]
+pub mod android_media {
+    use mystify_player::{Player, PlayerState};
+    use std::sync::{Arc, Mutex};
+    #[cfg(not(test))]
+    use std::sync::RwLock;
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct MediaSnapshot {
+        pub title: String,
+        pub artist: String,
+        pub album: String,
+        pub art_url: String,
+        pub is_playing: bool,
+        pub position_ms: u64,
+        pub duration_ms: u64,
+        pub can_next: bool,
+        pub can_prev: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AndroidMediaCommand {
+        Play,
+        Pause,
+        TogglePause,
+        Next,
+        Previous,
+        SeekMs(u64),
+        Stop,
+        Duck(bool),
+    }
+
+    impl AndroidMediaCommand {
+        pub fn from_opcode(opcode: i32, arg: i64) -> Option<Self> {
+            match opcode {
+                0 => Some(Self::Play),
+                1 => Some(Self::Pause),
+                2 => Some(Self::TogglePause),
+                3 => Some(Self::Next),
+                4 => Some(Self::Previous),
+                5 => Some(Self::SeekMs(arg.max(0) as u64)),
+                6 => Some(Self::Stop),
+                7 => Some(Self::Duck(arg != 0)),
+                _ => None,
+            }
+        }
+    }
+
+    pub trait AndroidMediaHooks: Send + Sync {
+        fn sync_state(&self, snapshot: &MediaSnapshot);
+        fn stop(&self);
+    }
+
+    #[cfg(not(test))]
+    static HOOKS: RwLock<Option<Arc<dyn AndroidMediaHooks>>> = RwLock::new(None);
+    #[cfg(not(test))]
+    pub fn register_media_hooks(hooks: Arc<dyn AndroidMediaHooks>) {
+        *HOOKS.write().unwrap_or_else(|e| e.into_inner()) = Some(hooks);
+    }
+    #[cfg(not(test))]
+    fn get_hooks() -> Option<Arc<dyn AndroidMediaHooks>> {
+        HOOKS.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        static TEST_HOOKS: std::cell::RefCell<Option<Arc<dyn AndroidMediaHooks>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    #[cfg(test)]
+    pub fn register_media_hooks(hooks: Arc<dyn AndroidMediaHooks>) {
+        TEST_HOOKS.with(|slot| *slot.borrow_mut() = Some(hooks));
+    }
+    #[cfg(test)]
+    fn get_hooks() -> Option<Arc<dyn AndroidMediaHooks>> {
+        TEST_HOOKS.with(|slot| slot.borrow().clone())
+    }
+
+    static ACTIVE_PLAYER: Mutex<Option<(Player, Option<f32>)>> = Mutex::new(None);
+
+    pub(super) fn set_active_player(player: Option<Player>) {
+        let mut guard = ACTIVE_PLAYER.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = player.map(|p| (p, None));
+    }
+
+    pub(super) fn ducked_volume(current: f32) -> f32 {
+        (current * 0.25).clamp(0.05, 1.0)
+    }
+
+    pub fn dispatch_command(cmd: AndroidMediaCommand) -> bool {
+        let mut guard = ACTIVE_PLAYER.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((player, saved_vol)) = guard.as_mut() else {
+            return false;
+        };
+        let snap = player.snapshot();
+        match cmd {
+            AndroidMediaCommand::Play => {
+                if !snap.is_playing() {
+                    player.toggle_pause();
+                }
+            }
+            AndroidMediaCommand::Pause => {
+                if snap.is_playing() {
+                    player.toggle_pause();
+                }
+            }
+            AndroidMediaCommand::TogglePause => player.toggle_pause(),
+            AndroidMediaCommand::Next => player.next(),
+            AndroidMediaCommand::Previous => player.previous(),
+            AndroidMediaCommand::SeekMs(ms) => player.seek_ms(ms),
+            AndroidMediaCommand::Stop => player.stop(),
+            AndroidMediaCommand::Duck(true) => {
+                if saved_vol.is_none() {
+                    *saved_vol = Some(snap.volume);
+                    player.set_volume(ducked_volume(snap.volume));
+                }
+            }
+            AndroidMediaCommand::Duck(false) => {
+                if let Some(prev) = saved_vol.take() {
+                    player.set_volume(prev);
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn should_sync(
+        last_uri: &str,
+        last_playing: bool,
+        last_art: &str,
+        last_pos_ms: u64,
+        next_uri: &str,
+        next: &MediaSnapshot,
+    ) -> bool {
+        last_uri != next_uri
+            || last_playing != next.is_playing
+            || last_art != next.art_url
+            || last_pos_ms.abs_diff(next.position_ms) >= 1000
+    }
+
+    #[cfg(target_os = "android")]
+    pub struct Media {
+        pub direction: Arc<std::sync::atomic::AtomicI8>,
+        last_uri: String,
+        last_playing: bool,
+        last_art: String,
+        last_pos_ms: u64,
+        active: bool,
+    }
+
+    #[cfg(target_os = "android")]
+    impl Drop for Media {
+        fn drop(&mut self) {
+            set_active_player(None);
+            if self.active {
+                if let Some(h) = get_hooks() {
+                    h.stop();
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    impl Media {
+        pub fn start(_w: &rust_glass::winit::window::Window, player: &Player) -> Option<Self> {
+            set_active_player(Some(player.clone()));
+            Some(Self {
+                direction: Arc::new(std::sync::atomic::AtomicI8::new(0)),
+                last_uri: String::new(),
+                last_playing: false,
+                last_art: String::new(),
+                last_pos_ms: 0,
+                active: false,
+            })
+        }
+
+        pub fn sync(&mut self, a: &PlayerState) -> Result<(), ()> {
+            let Some(song) = &a.now_playing else {
+                if self.active {
+                    self.active = false;
+                    self.last_uri.clear();
+                    self.last_playing = false;
+                    self.last_art.clear();
+                    self.last_pos_ms = 0;
+                    if let Some(h) = get_hooks() {
+                        h.stop();
+                    }
+                }
+                return Ok(());
+            };
+            let snap = MediaSnapshot {
+                title: song.title.clone(),
+                artist: song.artist_names.clone(),
+                album: song.album.name.clone(),
+                art_url: song
+                    .art
+                    .sources
+                    .first()
+                    .map(|s| s.url.clone())
+                    .unwrap_or_default(),
+                is_playing: a.is_playing(),
+                position_ms: a.position_ms.min(a.duration_ms),
+                duration_ms: a.duration_ms,
+                can_next: a.can_next,
+                can_prev: a.can_prev,
+            };
+            if self.active
+                && !should_sync(
+                    &self.last_uri,
+                    self.last_playing,
+                    &self.last_art,
+                    self.last_pos_ms,
+                    &song.uri,
+                    &snap,
+                )
+            {
+                return Ok(());
+            }
+            if let Some(h) = get_hooks() {
+                h.sync_state(&snap);
+            }
+            self.active = true;
+            self.last_uri = song.uri.clone();
+            self.last_playing = snap.is_playing;
+            self.last_art = snap.art_url;
+            self.last_pos_ms = snap.position_ms;
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn opcodes_decode_all_media_commands() {
+            assert_eq!(AndroidMediaCommand::from_opcode(0, 0), Some(AndroidMediaCommand::Play));
+            assert_eq!(AndroidMediaCommand::from_opcode(1, 0), Some(AndroidMediaCommand::Pause));
+            assert_eq!(AndroidMediaCommand::from_opcode(2, 0), Some(AndroidMediaCommand::TogglePause));
+            assert_eq!(AndroidMediaCommand::from_opcode(3, 0), Some(AndroidMediaCommand::Next));
+            assert_eq!(AndroidMediaCommand::from_opcode(4, 0), Some(AndroidMediaCommand::Previous));
+            assert_eq!(AndroidMediaCommand::from_opcode(5, 42_000), Some(AndroidMediaCommand::SeekMs(42_000)));
+            assert_eq!(AndroidMediaCommand::from_opcode(5, -5), Some(AndroidMediaCommand::SeekMs(0)));
+            assert_eq!(AndroidMediaCommand::from_opcode(6, 0), Some(AndroidMediaCommand::Stop));
+            assert_eq!(AndroidMediaCommand::from_opcode(7, 1), Some(AndroidMediaCommand::Duck(true)));
+            assert_eq!(AndroidMediaCommand::from_opcode(7, 0), Some(AndroidMediaCommand::Duck(false)));
+            assert_eq!(AndroidMediaCommand::from_opcode(99, 0), None);
+        }
+
+        #[test]
+        fn deduplicates_unchanged_media_snapshots() {
+            let base = MediaSnapshot {
+                title: "Song".into(),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                art_url: "https://i.scdn.co/img".into(),
+                is_playing: true,
+                position_ms: 10_000,
+                duration_ms: 180_000,
+                can_next: true,
+                can_prev: true,
+            };
+            assert!(!should_sync("t:1", true, &base.art_url, 10_400, "t:1", &base));
+            assert!(should_sync("t:1", true, &base.art_url, 8_900, "t:1", &base));
+            assert!(should_sync("t:1", false, &base.art_url, 10_000, "t:1", &base));
+            assert!(should_sync("t:2", true, &base.art_url, 10_000, "t:1", &base));
+            assert!(should_sync("t:1", true, "https://other", 10_000, "t:1", &base));
+        }
+
+        #[test]
+        fn duck_volume_clamps_safely() {
+            assert!((ducked_volume(0.8) - 0.2).abs() < 1e-6);
+            assert!((ducked_volume(0.05) - 0.05).abs() < 1e-6);
+            assert!((ducked_volume(1.0) - 0.25).abs() < 1e-6);
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+pub use android_media::Media;
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
 pub struct Media {
     pub direction: Arc<std::sync::atomic::AtomicI8>,
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
 impl Media {
     pub fn start(_w: &Window, _player: &Player) -> Option<Self> {
         None

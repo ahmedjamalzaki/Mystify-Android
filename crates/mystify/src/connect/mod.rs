@@ -39,9 +39,26 @@ fn diagnostic(event: &'static str, detail: u64) {
     }
 }
 
+static OVERRIDE_DEVICE_NAME: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Sets the Spotify Connect device name (e.g. Android `Build.MODEL`).
+pub fn set_device_name(name: String) {
+    let trimmed = name.trim();
+    if !trimmed.is_empty() {
+        *OVERRIDE_DEVICE_NAME.write().unwrap_or_else(|e| e.into_inner()) = Some(trimmed.to_owned());
+    }
+}
+
 pub(super) fn device_name() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
+        if let Some(custom) = OVERRIDE_DEVICE_NAME
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return custom;
+        }
         let env = std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
             .unwrap_or_default();
@@ -56,7 +73,11 @@ pub(super) fn device_name() -> &'static str {
                 return host.to_owned();
             }
         }
-        "PC".to_owned()
+        if cfg!(target_os = "android") {
+            "Mystify Android".to_owned()
+        } else {
+            "PC".to_owned()
+        }
     })
 }
 
@@ -64,7 +85,12 @@ fn device(id: &str, volume: f32) -> DeviceInfo {
     DeviceInfo {
         name: device_name().into(),
         device_id: id.into(),
-        device_type: DeviceType::COMPUTER.into(),
+        device_type: if cfg!(target_os = "android") {
+            DeviceType::SMARTPHONE
+        } else {
+            DeviceType::COMPUTER
+        }
+        .into(),
         device_software_version: mystify_core::client::SPOTIFY_DESKTOP_VERSION.into(),
         spirc_version: "3.2.6".into(),
         volume: (volume.clamp(0., 1.) * 65535.).round() as u32,
@@ -72,7 +98,12 @@ fn device(id: &str, volume: f32) -> DeviceInfo {
         is_private_session: false,
         client_id: "65b708073fc0480ea92a077233ca87bd".into(),
         brand: "spotify".into(),
-        model: "PC desktop".into(),
+        model: if cfg!(target_os = "android") {
+            device_name()
+        } else {
+            "PC desktop"
+        }
+        .into(),
         license: "premium".into(),
         capabilities: MessageField::some(Capabilities {
             can_be_player: true,
@@ -185,7 +216,11 @@ impl DeviceView {
     }
     pub fn subtitle(&self) -> String {
         if self.is_self {
-            return tr("This computer").into();
+            return if cfg!(target_os = "android") {
+                tr("This phone").into()
+            } else {
+                tr("This computer").into()
+            };
         }
         if self.is_offline {
             return tr("Offline").into();

@@ -9,6 +9,7 @@ name = "mystify_android"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+mystify = { path = "../mystify" }
 rust-glass = { path = "../../vendor/rust-glass" }
 mystify-proto = { path = "../mystify-proto" }
 mystify-core = { path = "../mystify-core" }
