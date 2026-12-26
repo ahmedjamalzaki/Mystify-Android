@@ -60,7 +60,7 @@ impl JniKeystoreProvider {
             .byte_array_from_slice(input)
             .map_err(|e| io::Error::other(format!("byte_array_from_slice: {e}")))?;
         let arg_obj = JObject::from(arg);
-        let cls = JClass::from(cls_ref.as_obj());
+        let cls = <&JClass>::from(cls_ref.as_obj());
 
         let result =
             env.call_static_method(cls, method, "([B)[B", &[JValue::Object(&arg_obj)]);
@@ -104,7 +104,7 @@ impl AndroidPlatformHooks for JniAndroidPlatformHooks {
         let vm = JVM.get()?;
         let cls_ref = PLATFORM_CLASS_REF.get()?;
         let mut env = vm.attach_current_thread().ok()?;
-        let cls = JClass::from(cls_ref.as_obj());
+        let cls = <&JClass>::from(cls_ref.as_obj());
         let value = env
             .call_static_method(cls, "clipboardGet", "()Ljava/lang/String;", &[])
             .map_err(|_| clear_java_exception(&mut env))
@@ -123,7 +123,7 @@ impl AndroidPlatformHooks for JniAndroidPlatformHooks {
         let Ok(mut env) = vm.attach_current_thread() else { return };
         let Ok(jstr) = env.new_string(text) else { return };
         let obj = JObject::from(jstr);
-        let cls = JClass::from(cls_ref.as_obj());
+        let cls = <&JClass>::from(cls_ref.as_obj());
         if env
             .call_static_method(
                 cls,
@@ -146,7 +146,7 @@ impl AndroidPlatformHooks for JniAndroidPlatformHooks {
         let Ok(mut env) = vm.attach_current_thread() else { return };
         let Ok(jstr) = env.new_string(url) else { return };
         let obj = JObject::from(jstr);
-        let cls = JClass::from(cls_ref.as_obj());
+        let cls = <&JClass>::from(cls_ref.as_obj());
         if env
             .call_static_method(
                 cls,
@@ -165,7 +165,7 @@ impl AndroidPlatformHooks for JniAndroidPlatformHooks {
         let Some(cls_ref) = PLATFORM_CLASS_REF.get() else { return };
         let Ok(mut env) = vm.attach_current_thread() else { return };
         let flag = if visible { JNI_TRUE } else { JNI_FALSE };
-        let cls = JClass::from(cls_ref.as_obj());
+        let cls = <&JClass>::from(cls_ref.as_obj());
         if env
             .call_static_method(cls, "setImeVisible", "(Z)V", &[JValue::Bool(flag)])
             .is_err()
@@ -178,7 +178,7 @@ impl AndroidPlatformHooks for JniAndroidPlatformHooks {
         let Some(vm) = JVM.get() else { return [0.0; 4] };
         let Some(cls_ref) = PLATFORM_CLASS_REF.get() else { return [0.0; 4] };
         let Ok(mut env) = vm.attach_current_thread() else { return [0.0; 4] };
-        let cls = JClass::from(cls_ref.as_obj());
+        let cls = <&JClass>::from(cls_ref.as_obj());
         let value = match env.call_static_method(cls, "safeInsetsPx", "()[F", &[]) {
             Ok(v) => v,
             Err(_) => {
