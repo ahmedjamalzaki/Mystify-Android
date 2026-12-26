@@ -11,8 +11,8 @@ android {
         applicationId = "com.mystify.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.0-alpha.1"
+        versionCode = 3
+        versionName = "0.1.0-alpha.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -42,5 +42,7 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.games:games-activity:3.0.5")
+    implementation("androidx.browser:browser:1.8.0")
     testImplementation("junit:junit:4.13.2")
 }

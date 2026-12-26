@@ -36,6 +36,8 @@
 #![warn(missing_docs)]
 
 pub mod accessibility;
+#[cfg(any(target_os = "android", test))]
+pub mod android_hooks;
 pub mod animation;
 pub mod app;
 mod clipboard;
@@ -60,6 +62,8 @@ pub mod widgets;
 pub mod guide {}
 
 pub use app::{App, FrameInfo, FrameStats, FrameTimes, Options, Quality, WindowIcon, run};
+#[cfg(target_os = "android")]
+pub use app::run_android;
 pub use color::Color;
 pub use context::{Context, Id, Order, Response, Sense, Waker};
 pub use geometry::{Rect, Vec2, rect, vec2};

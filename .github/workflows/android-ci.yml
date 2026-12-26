@@ -21,7 +21,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Install Linux audio/TLS build dependencies
+      - name: Install Linux audio build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
@@ -46,7 +46,7 @@ jobs:
           END=$(date +%s)
           echo "CORE_TESTS_SECONDS=$((END - START))" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Run rust-glass UI library tests
+      - name: Run rust-glass UI library tests (includes android_hooks)
         run: |
           START=$(date +%s)
           cargo test -p rust-glass --lib
@@ -67,7 +67,7 @@ jobs:
           END=$(date +%s)
           KS_OUT=$(cargo test --release -p mystify-core perf_100_roundtrips_under_budget -- --nocapture | grep 'keystore_100_roundtrips_ms=' || true)
           {
-            echo "### Alpha A1 Performance Metrics"
+            echo "### Alpha A2 Performance Metrics (Host)"
             echo "- PlayPlay release test elapsed: $((END - START))s"
             echo "- Keystore AEAD micro-benchmark: ${KS_OUT:-n/a}"
             echo "- Bundled assets footprint:"
@@ -87,15 +87,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Run Phase 0 + Alpha A1 security gate script
-        run: bash tests/security/check_a1.sh
+      - name: Run Phase 0 + A1 + A2 security gate script
+        run: bash tests/security/check_a2.sh
 
       - name: Install cargo-audit
         uses: taiki-e/install-action@cargo-audit
 
       - name: Run cargo audit (report baseline CVEs)
         run: |
-          echo "### Cargo Audit Report (Alpha A1)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Cargo Audit Report (Alpha A2)" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           if cargo audit 2>&1 | tee audit-report.txt | tee -a "$GITHUB_STEP_SUMMARY"; then
             echo "cargo-audit: clean"
@@ -108,14 +108,14 @@ jobs:
             exit 1
           fi
 
-      - name: Secret scan on Phase 0 + A1 files (gitleaks CLI)
+      - name: Secret scan on Phase 0 + A1 + A2 files (gitleaks CLI)
         run: |
           GITLEAKS_VER="8.24.2"
           curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" -o gitleaks.tar.gz
           tar -xzf gitleaks.tar.gz gitleaks
           chmod +x gitleaks
           mkdir -p /tmp/gitleaks-scan
-          for p in android crates/mystify-android crates/mystify-core/src/login/keystore.rs .github tests docs PROGRESS.md .gitignore Cargo.toml; do
+          for p in android crates/mystify-android crates/mystify-core/src/login/keystore.rs vendor/rust-glass/src/android_hooks.rs .github tests docs PROGRESS.md .gitignore Cargo.toml; do
             cp -r "$p" /tmp/gitleaks-scan/
           done
           ./gitleaks detect --source /tmp/gitleaks-scan --no-git --no-banner --redact --verbose --exit-code 1
@@ -129,7 +129,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Temurin JDK 17 (required by AGP 8.7.3)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -167,6 +167,22 @@ jobs:
           END=$(date +%s)
           echo "NDK_BUILD_SECONDS=$((END - START))" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Check ELF NEEDED libs & bundle libc++_shared.so if required
+        run: |
+          READELF="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          NEEDED=$("$READELF" -d android/app/src/main/jniLibs/arm64-v8a/libmystify_android.so | grep NEEDED || true)
+          echo "### ELF NEEDED (arm64-v8a)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "$NEEDED" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          if echo "$NEEDED" | grep -q 'libc++_shared.so'; then
+            cp "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" \
+               android/app/src/main/jniLibs/arm64-v8a/
+            cp "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so" \
+               android/app/src/main/jniLibs/x86_64/
+            echo "Bundled libc++_shared.so for arm64-v8a and x86_64." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Run Kotlin unit tests & assemble Debug APK
         working-directory: android
         run: |
@@ -185,11 +201,11 @@ jobs:
           AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
           PERMS=$("$AAPT2" dump permissions "$APK")
           {
-            echo "### Alpha A1 APK & Native Library Report"
+            echo "### Alpha A2 APK & Native Library Report"
             echo "- APK size: $(du -h "$APK" | cut -f1) ($(stat -c%s "$APK") bytes)"
             echo "- Native libraries:"
             echo '```'
-            ls -lh android/app/src/main/jniLibs/arm64-v8a/libmystify_android.so android/app/src/main/jniLibs/x86_64/libmystify_android.so
+            ls -lh android/app/src/main/jniLibs/arm64-v8a/*.so android/app/src/main/jniLibs/x86_64/*.so
             echo '```'
             echo "- APK permissions (aapt2):"
             echo '```'
@@ -197,9 +213,111 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Alpha A1 Debug APK artifact
+      - name: Upload Alpha A2 Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mystify-android-alpha-a1-debug-apk
+          name: mystify-android-alpha-a2-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+  android-emulator-smoke:
+    name: Android Emulator Smoke & Lifecycle Test
+    needs: android-cross-compile-and-apk
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download Alpha A2 Debug APK
+        uses: actions/download-artifact@v4
+        with:
+          name: mystify-android-alpha-a2-debug-apk
+          path: apk
+
+      - name: Enable KVM group permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run Emulator Boot, Frame, Suspend/Resume, RAM & Security Test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            adb install -r apk/app-debug.apk
+            adb logcat -c
+            START_OUT=$(adb shell am start -W -n com.mystify.android/.MainActivity)
+            echo "$START_OUT"
+
+            # Wait up to 30s for first real rust-glass GPU frame.
+            FRAME_LINE=""
+            for i in $(seq 1 30); do
+              LOGS=$(adb logcat -d -s MystifyAndroid:I)
+              if echo "$LOGS" | grep -q 'MYSTIFY_A2_FRAME'; then
+                FRAME_LINE=$(echo "$LOGS" | grep 'MYSTIFY_A2_FRAME' | head -n 1)
+                break
+              fi
+              sleep 1
+            done
+            if [ -z "$FRAME_LINE" ]; then
+              echo "::error::Did not observe MYSTIFY_A2_FRAME within 30s!"
+              adb logcat -d -t 200
+              exit 1
+            fi
+            echo "FIRST_FRAME: $FRAME_LINE"
+            echo "$FRAME_LINE" | grep -q '"ok":true' || { echo "::error::self_test ok != true"; exit 1; }
+
+            # Test Android background -> suspend -> resume lifecycle.
+            adb shell input keyevent KEYCODE_HOME
+            sleep 3
+            SUSP_LINE=$(adb logcat -d -s MystifyAndroid:I | grep 'MYSTIFY_A2_SUSPENDED' | head -n 1 || true)
+            test -n "$SUSP_LINE" || { echo "::error::Did not observe MYSTIFY_A2_SUSPENDED"; adb logcat -d -t 150; exit 1; }
+            adb shell am start -W -n com.mystify.android/.MainActivity
+
+            RESUME_LINE=""
+            for i in $(seq 1 20); do
+              LOGS=$(adb logcat -d -s MystifyAndroid:I)
+              if echo "$LOGS" | grep -q 'MYSTIFY_A2_RESUMED_FRAME'; then
+                RESUME_LINE=$(echo "$LOGS" | grep 'MYSTIFY_A2_RESUMED_FRAME' | head -n 1)
+                break
+              fi
+              sleep 1
+            done
+            test -n "$RESUME_LINE" || { echo "::error::Did not observe MYSTIFY_A2_RESUMED_FRAME"; adb logcat -d -t 150; exit 1; }
+
+            # Verify process alive, zero fatal crashes/ANRs, zero token leaks.
+            PID=$(adb shell pidof com.mystify.android | tr -d '\r')
+            test -n "$PID" || { echo "::error::App process died!"; exit 1; }
+            FULL_LOG=$(adb logcat -d)
+            if echo "$FULL_LOG" | grep -qE 'FATAL EXCEPTION|SIGSEGV|SIGABRT|ANR in com\.mystify\.android'; then
+              echo "::error::Crash or ANR detected in logcat!"
+              echo "$FULL_LOG" | grep -E -A 10 'FATAL EXCEPTION|SIGSEGV|SIGABRT|ANR in com\.mystify\.android'
+              exit 1
+            fi
+            if echo "$FULL_LOG" | grep -qE '(access_token|refresh_token|selftest-access-probe|selftest-refresh-probe)'; then
+              echo "::error::Token/secret leaked into logcat!"
+              exit 1
+            fi
+
+            MEMINFO=$(adb shell dumpsys meminfo com.mystify.android | grep -E 'TOTAL PSS|TOTAL RSS|Graphics|GL mtrack|Native Heap' || true)
+            {
+              echo "### Alpha A2 Android Emulator Smoke Test (API 34, x86_64 SwiftShader)"
+              echo "- **Cold Start (am start -W):**"
+              echo '```'
+              echo "$START_OUT"
+              echo '```'
+              echo "- **First GPU Frame (rust-glass):** $FRAME_LINE"
+              echo "- **Suspend Lifecycle:** $SUSP_LINE"
+              echo "- **Resume GPU Frame:** $RESUME_LINE"
+              echo "- **Process Alive PID:** $PID (0 crashes, 0 ANRs, 0 token leaks)"
+              echo "- **Memory Footprint (dumpsys meminfo):**"
+              echo '```'
+              echo "$MEMINFO"
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"

@@ -283,6 +283,9 @@ pub struct Context {
     pub frame: u64,
     /// The window, in points. Its top left corner is `(0, 0)`.
     pub screen: Rect,
+    /// Safe-area screen insets `[top, right, bottom, left]` in logical points
+    /// (status bar, display cutout, navigation bar, and soft keyboard).
+    pub safe_insets: [f32; 4],
     /// Physical pixels per point, from the display scale.
     pub pixels_per_point: f32,
     /// The zoom in use: the one of the app, as far as the window has room for it.
@@ -406,6 +409,7 @@ impl Context {
             dt: 0.0,
             frame: 0,
             screen: Rect::default(),
+            safe_insets: [0.0; 4],
             pixels_per_point: 1.0,
             zoom: f32::INFINITY,
             clear_color: Color::gray(0.85),

@@ -1,19 +1,42 @@
-//! Android JNI bridge connecting `com.mystify.android.NativeBridge` and
-//! `com.mystify.android.security.KeystoreBridge` to the Rust core crates.
+//! Android JNI bridge connecting `com.mystify.android.NativeBridge`,
+//! `KeystoreBridge`, and `AndroidPlatformBridge` to Rust core and `rust-glass`.
 
-use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
+use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jstring, JNI_FALSE, JNI_TRUE};
 use jni::{JNIEnv, JavaVM};
 use mystify_core::login::keystore::{self, KeystoreProvider};
 use mystify_core::playplay::PlayPlayEngine;
+use rust_glass::android_hooks::{self, AndroidPlatformHooks};
+use std::ffi::CString;
 use std::io;
+use std::os::raw::{c_char, c_int};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-static INIT_ONCE: OnceLock<()> = OnceLock::new();
 static JVM: OnceLock<JavaVM> = OnceLock::new();
 
 const KEYSTORE_CLASS: &str = "com/mystify/android/security/KeystoreBridge";
+const PLATFORM_CLASS: &str = "com/mystify/android/platform/AndroidPlatformBridge";
+const ANDROID_LOG_INFO: c_int = 4;
+
+extern "C" {
+    fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+}
+
+/// Writes structured non-secret diagnostic telemetry to Android `logcat`.
+pub(crate) fn android_log_info(tag: &str, msg: &str) {
+    let Ok(tag) = CString::new(tag) else { return };
+    let Ok(msg) = CString::new(msg) else { return };
+    unsafe {
+        __android_log_write(ANDROID_LOG_INFO, tag.as_ptr(), msg.as_ptr());
+    }
+}
+
+fn clear_java_exception(env: &mut JNIEnv<'_>) {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
 
 struct JniKeystoreProvider;
 
@@ -31,13 +54,12 @@ impl JniKeystoreProvider {
             .map_err(|e| io::Error::other(format!("byte_array_from_slice: {e}")))?;
         let arg_obj = JObject::from(arg);
 
-        let result = env.call_static_method(KEYSTORE_CLASS, method, "([B)[B", &[JValue::Object(&arg_obj)]);
+        let result =
+            env.call_static_method(KEYSTORE_CLASS, method, "([B)[B", &[JValue::Object(&arg_obj)]);
         let value = match result {
             Ok(v) => v,
             Err(e) => {
-                if env.exception_check().unwrap_or(false) {
-                    let _ = env.exception_clear();
-                }
+                clear_java_exception(&mut env);
                 return Err(io::Error::other(format!("KeystoreBridge.{method} failed: {e}")));
             }
         };
@@ -67,9 +89,101 @@ impl KeystoreProvider for JniKeystoreProvider {
     }
 }
 
+struct JniAndroidPlatformHooks;
+
+impl AndroidPlatformHooks for JniAndroidPlatformHooks {
+    fn clipboard_get(&self) -> Option<String> {
+        let vm = JVM.get()?;
+        let mut env = vm.attach_current_thread().ok()?;
+        let value = env
+            .call_static_method(PLATFORM_CLASS, "clipboardGet", "()Ljava/lang/String;", &[])
+            .map_err(|_| clear_java_exception(&mut env))
+            .ok()?;
+        let obj = value.l().ok()?;
+        if obj.is_null() {
+            return None;
+        }
+        let jstr = JString::from(obj);
+        env.get_string(&jstr).ok().map(Into::into)
+    }
+
+    fn clipboard_set(&self, text: &str) {
+        let Some(vm) = JVM.get() else { return };
+        let Ok(mut env) = vm.attach_current_thread() else { return };
+        let Ok(jstr) = env.new_string(text) else { return };
+        let obj = JObject::from(jstr);
+        if env
+            .call_static_method(
+                PLATFORM_CLASS,
+                "clipboardSet",
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&obj)],
+            )
+            .is_err()
+        {
+            clear_java_exception(&mut env);
+        }
+    }
+
+    fn open_url(&self, url: &str) {
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return;
+        }
+        let Some(vm) = JVM.get() else { return };
+        let Ok(mut env) = vm.attach_current_thread() else { return };
+        let Ok(jstr) = env.new_string(url) else { return };
+        let obj = JObject::from(jstr);
+        if env
+            .call_static_method(
+                PLATFORM_CLASS,
+                "openUrl",
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&obj)],
+            )
+            .is_err()
+        {
+            clear_java_exception(&mut env);
+        }
+    }
+
+    fn set_ime_visible(&self, visible: bool) {
+        let Some(vm) = JVM.get() else { return };
+        let Ok(mut env) = vm.attach_current_thread() else { return };
+        let flag = if visible { JNI_TRUE } else { JNI_FALSE };
+        if env
+            .call_static_method(PLATFORM_CLASS, "setImeVisible", "(Z)V", &[JValue::Bool(flag)])
+            .is_err()
+        {
+            clear_java_exception(&mut env);
+        }
+    }
+
+    fn safe_insets_px(&self) -> [f32; 4] {
+        let Some(vm) = JVM.get() else { return [0.0; 4] };
+        let Ok(mut env) = vm.attach_current_thread() else { return [0.0; 4] };
+        let value = match env.call_static_method(PLATFORM_CLASS, "safeInsetsPx", "()[F", &[]) {
+            Ok(v) => v,
+            Err(_) => {
+                clear_java_exception(&mut env);
+                return [0.0; 4];
+            }
+        };
+        let Ok(obj) = value.l() else { return [0.0; 4] };
+        if obj.is_null() {
+            return [0.0; 4];
+        }
+        let arr = JFloatArray::from(obj);
+        let mut buf = [0.0f32; 4];
+        if env.get_float_array_region(&arr, 0, &mut buf).is_ok() {
+            buf
+        } else {
+            [0.0; 4]
+        }
+    }
+}
+
 fn init_inner(
     env: &mut JNIEnv<'_>,
-    app_context: JObject<'_>,
     files_dir: JString<'_>,
     cache_dir: JString<'_>,
 ) -> Result<(), String> {
@@ -82,19 +196,11 @@ fn init_inner(
         .map_err(|e| format!("cache_dir: {e}"))?
         .into();
 
-    if INIT_ONCE.get().is_none() {
+    // Note: android-activity initializes ndk_context automatically before android_main.
+    // Re-initializing it here would cause a double-init panic.
+    if JVM.get().is_none() {
         let vm = env.get_java_vm().map_err(|e| format!("get_java_vm: {e}"))?;
-        let vm_ptr = vm.get_java_vm_pointer() as *mut std::ffi::c_void;
-        let global_ref = env
-            .new_global_ref(app_context)
-            .map_err(|e| format!("new_global_ref: {e}"))?;
-        let ctx_ptr = global_ref.as_obj().as_raw() as *mut std::ffi::c_void;
-        std::mem::forget(global_ref);
-        unsafe {
-            ndk_context::initialize_android_context(vm_ptr, ctx_ptr);
-        }
         let _ = JVM.set(vm);
-        let _ = INIT_ONCE.set(());
     }
 
     mystify_core::user_data::set_storage_dirs(
@@ -102,10 +208,11 @@ fn init_inner(
         PathBuf::from(cache).join("mystify"),
     );
     keystore::register_provider(Arc::new(JniKeystoreProvider));
+    android_hooks::register_android_hooks(Arc::new(JniAndroidPlatformHooks));
     Ok(())
 }
 
-fn run_self_test() -> String {
+pub(crate) fn run_self_test() -> String {
     let data_dir = mystify_core::user_data::data_dir();
     let cache_dir = mystify_core::user_data::cache_dir();
     let storage_ok = !data_dir.as_os_str().is_empty() && !cache_dir.as_os_str().is_empty();
@@ -142,16 +249,14 @@ fn run_self_test() -> String {
 pub extern "system" fn Java_com_mystify_android_NativeBridge_nativeInit(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
-    app_context: JObject<'_>,
+    _app_context: JObject<'_>,
     files_dir: JString<'_>,
     cache_dir: JString<'_>,
 ) -> jboolean {
-    match init_inner(&mut env, app_context, files_dir, cache_dir) {
+    match init_inner(&mut env, files_dir, cache_dir) {
         Ok(()) => JNI_TRUE,
         Err(_) => {
-            if env.exception_check().unwrap_or(false) {
-                let _ = env.exception_clear();
-            }
+            clear_java_exception(&mut env);
             JNI_FALSE
         }
     }

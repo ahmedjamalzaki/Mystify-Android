@@ -107,10 +107,15 @@ impl Gpu {
         }))
         .map_err(|e| format!("no graphics adapter: {e}"))?;
         let features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        let base_limits = if adapter.get_info().backend == wgpu::Backend::Gl {
+            wgpu::Limits::downlevel_webgl2_defaults()
+        } else {
+            wgpu::Limits::default()
+        };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("rust-glass"),
             required_features: features,
-            required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+            required_limits: base_limits.using_resolution(adapter.limits()),
             // The preset for low usage grows its blocks to 64 MB, of which a third stayed empty.
             memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(16 << 20) },
             ..Default::default()
@@ -781,15 +786,30 @@ impl Growable {
     }
 }
 
+fn pick_target_format(adapter: &wgpu::Adapter, preferred: wgpu::TextureFormat) -> wgpu::TextureFormat {
+    let feats = adapter.get_texture_format_features(preferred);
+    let usable = feats
+        .allowed_usages
+        .contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
+        && feats.flags.contains(wgpu::TextureFormatFeatureFlags::FILTERABLE);
+    if usable {
+        preferred
+    } else {
+        wgpu::TextureFormat::Rgba8Unorm
+    }
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    scene_format: wgpu::TextureFormat,
+    half_format: wgpu::TextureFormat,
     shape_pipe: wgpu::RenderPipeline,
     glass_pipe: wgpu::RenderPipeline,
     half_pipe: wgpu::RenderPipeline,
     blur_pipe: wgpu::RenderPipeline,
     present_pipe: wgpu::RenderPipeline,
-    stats_pipe: wgpu::ComputePipeline,
+    stats_pipe: Option<wgpu::ComputePipeline>,
     shape_layout: wgpu::BindGroupLayout,
     glass_layout: wgpu::BindGroupLayout,
     backdrop_layout: wgpu::BindGroupLayout,
@@ -846,6 +866,13 @@ impl Renderer {
     pub fn new(gpu: &Gpu, output: wgpu::TextureFormat) -> Self {
         let device = gpu.device.clone();
         let queue = gpu.queue.clone();
+        let scene_format = pick_target_format(&gpu.adapter, SCENE_FORMAT);
+        let half_format = pick_target_format(&gpu.adapter, HALF_FORMAT);
+        let has_compute = gpu
+            .adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS);
 
         let common = include_str!("common.wgsl");
         let module = |label: &str, src: String| {
@@ -858,7 +885,7 @@ impl Renderer {
             let h_shape = s.spawn(|| module("shape", format!("{common}\n{}", include_str!("shape.wgsl"))));
             let h_glass = s.spawn(|| module("glass", format!("{common}\n{}", include_str!("glass.wgsl"))));
             let h_blur = s.spawn(|| module("blur", include_str!("blur.wgsl").into()));
-            let stats_mod = module("stats", include_str!("stats.wgsl").into());
+            let stats_mod = has_compute.then(|| module("stats", include_str!("stats.wgsl").into()));
             (
                 h_shape.join().expect("shape shader"),
                 h_glass.join().expect("glass shader"),
@@ -975,7 +1002,7 @@ impl Renderer {
                         blend,
                         // The scene keeps no alpha; the half target needs it.
                         // The output needs it for rounded window corners.
-                        write_mask: if format == SCENE_FORMAT {
+                        write_mask: if format == scene_format {
                             wgpu::ColorWrites::COLOR
                         } else {
                             wgpu::ColorWrites::ALL
@@ -1000,7 +1027,7 @@ impl Renderer {
                         &shape_mod,
                         ("vs", "fs"),
                         TriangleStrip,
-                        SCENE_FORMAT,
+                        scene_format,
                         Some(premultiplied),
                         &[],
                     )
@@ -1012,7 +1039,7 @@ impl Renderer {
                         &glass_mod,
                         ("vs", "fs"),
                         TriangleStrip,
-                        SCENE_FORMAT,
+                        scene_format,
                         Some(premultiplied),
                         &[],
                     )
@@ -1024,24 +1051,26 @@ impl Renderer {
                         &glass_mod,
                         ("vs_half", "fs_half"),
                         TriangleStrip,
-                        HALF_FORMAT,
+                        half_format,
                         None,
                         &[],
                     )
                 });
                 let h_blur = s.spawn(|| {
-                    pipe("blur", &blur_pl, &blur_mod, ("vs", "fs"), TriangleList, SCENE_FORMAT, None, &[])
+                    pipe("blur", &blur_pl, &blur_mod, ("vs", "fs"), TriangleList, scene_format, None, &[])
                 });
                 let h_present = s.spawn(|| {
                     pipe("present", &blur_pl, &blur_mod, ("vs", "present"), TriangleList, output, None, &[])
                 });
-                let stats_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("stats"),
-                    layout: Some(&stats_pl),
-                    module: &stats_mod,
-                    entry_point: Some("main"),
-                    compilation_options: Default::default(),
-                    cache: None,
+                let stats_pipe = stats_mod.as_ref().map(|m| {
+                    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some("stats"),
+                        layout: Some(&stats_pl),
+                        module: m,
+                        entry_point: Some("main"),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    })
                 });
                 (
                     h_shape.join().expect("shape pipeline"),
@@ -1125,6 +1154,8 @@ impl Renderer {
         let mut r = Self {
             device,
             queue,
+            scene_format,
+            half_format,
             shape_pipe,
             glass_pipe,
             half_pipe,
@@ -1386,7 +1417,7 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: SCENE_FORMAT,
+            format: self.scene_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
@@ -1418,7 +1449,7 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: HALF_FORMAT,
+            format: self.half_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -1459,7 +1490,7 @@ impl Renderer {
             mip_level_count: MIPS,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: SCENE_FORMAT,
+            format: self.scene_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST,
@@ -1983,10 +2014,12 @@ impl Renderer {
                     }
                     let probes = probe_ranges[pi].clone();
                     if !probes.is_empty() && pi < MAX_PASSES as usize {
-                        let mut cp = enc.begin_compute_pass(&Default::default());
-                        cp.set_pipeline(&self.stats_pipe);
-                        cp.set_bind_group(0, &lv.stats_group, &[(pi as u64 * INFO_STRIDE) as u32]);
-                        cp.dispatch_workgroups(probes.len() as u32, 1, 1);
+                        if let Some(stats_pipe) = &self.stats_pipe {
+                            let mut cp = enc.begin_compute_pass(&Default::default());
+                            cp.set_pipeline(stats_pipe);
+                            cp.set_bind_group(0, &lv.stats_group, &[(pi as u64 * INFO_STRIDE) as u32]);
+                            cp.dispatch_workgroups(probes.len() as u32, 1, 1);
+                        }
                     }
                 }
             }
@@ -2135,7 +2168,7 @@ impl Renderer {
             enc.resolve_query_set(&tm.set, 0..2, &tm.resolve, 0);
             enc.copy_buffer_to_buffer(&tm.resolve, 0, &tm.read, 0, 16);
         }
-        let slot = (n_probes > 0)
+        let slot = (n_probes > 0 && self.stats_pipe.is_some())
             .then(|| self.readbacks.iter().position(|r| r.state.load(Ordering::Acquire) == 0))
             .flatten();
         if let Some(i) = slot {
