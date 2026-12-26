@@ -9,7 +9,7 @@
 | --- | --- | --- | --- |
 | Foundation | **Phase 0** | تأسيس مستودع GitHub، استيراد Mystify `v0.6.11`، هيكل `android/` و `mystify-android`، بوابات الأمان، وخط CI/CD | ✅ مكتمل ومُتحقق (CI Green) |
 | Alpha (`v0.1.0-alpha`) | **A1** | تهيئة نواة Rust لأندرويد (`rustls`، `filesDir`/`cacheDir`، Android Keystore، صوت Oboe/AAudio) | ✅ مكتمل ومُتحقق (APK Built + CI Green) |
-| Alpha (`v0.1.0-alpha`) | **A2** | تكييف محرك الواجهة `vendor/rust-glass` لأندرويد (`GameActivity`، Lifecycle، Vulkan/GLES3، IME، Clipboard، Insets) | 🔄 قيد التنفيذ والتحقق |
+| Alpha (`v0.1.0-alpha`) | **A2** | تكييف محرك الواجهة `vendor/rust-glass` لأندرويد (`GameActivity`، Lifecycle، Vulkan/GLES3، IME، Clipboard، Insets) | ✅ مكتمل ومُتحقق (Emulator + CI Green) |
 | Alpha (`v0.1.0-alpha`) | **A3** | دمج `crates/mystify` في APK مع تخطيط مدمج للهاتف، Chrome Custom Tabs، و `MediaSessionService` | ⏳ قيد الانتظار |
 | Beta (`v0.2.0-beta`) | **B1** | اختبار وتفعيل منظومة الصوت الكاملة (FLAC 24-bit، EQ 6/12، Crossfade، Loudness، Shuffle، Undo، Sessions) | ⏳ قيد الانتظار |
 | Beta (`v0.2.0-beta`) | **B2** | الكلمات المتزامنة، الأوفلاين، الملفات المحلية (SAF)، الاستكشاف، التاريخ، Friends، DJ، Canvas | ⏳ قيد الانتظار |
@@ -64,7 +64,65 @@
 - **آخر Commit تم اختباره على CI:** `580dbe62736960fde1e6ff53ff0dcc0d9bca97d2` (ويليه commit تحديث `PROGRESS.md` هذا فقط).
 
 ### الخطوة التالية
-- **Alpha — A2:** تكييف محرك الواجهة `vendor/rust-glass` للعمل على أندرويد (`GameActivity` + `winit` + `wgpu` مع Vulkan→GLES3 fallback، إدارة `Resumed`/`Suspended` لـ Surface، جسر الحافظة JNI بدل `arboard`، تعطيل `accesskit_winit` على أندرويد، وتمرير IME و `WindowInsets`) مع ترقية `actions/setup-java@v4` إلى `@v5` وتجربة التشغيل على محاكي أندرويد.
+- **Alpha — A2:** تكييف محرك الواجهة `vendor/rust-glass` للعمل على أندرويد (اكتملت أدناه ✅).
+
+---
+
+## سجل المرحلة: Alpha — A2 (تكييف `vendor/rust-glass` على أندرويد واختبار المحاكي)
+
+- **Tested Commit SHA:** `4f7707b3b099c4329ec1f23b58aaf67a10cb8cba`
+- **CI Run URL:** https://github.com/ahmedjamalzaki/Mystify-Android/actions/runs/52014474312 (النتيجة: **Success** — المدة الإجمالية `4m 31s` — **4/4 وظائف خضراء**)
+- **APK Artifact:** `mystify-android-alpha-a2-debug-apk` (`39 MB` zip — `sha256:757523bd24b62b219a99bb6c1f1083578dd5d0db50ae07df6599800037f940f1`)
+- **Screenshot Artifact:** `mystify-android-alpha-a2-screenshot` (`100 KB` PNG — `sha256:b0a13f98fe178cbdcbff15ccd69729b3380f8809ecbe98ef35d3a76ddbf1b2f7`)
+
+### ما تم تنفيذه في Alpha — A2
+1. **تكييف `vendor/rust-glass` لأندرويد:**
+   - تحديث `vendor/rust-glass/Cargo.toml` لتفعيل `wgpu/gles` و `winit/android-game-activity` و `android-activity/game-activity` وعزل `accesskit_winit` و `arboard` عن أندرويد.
+   - إنشاء `vendor/rust-glass/src/android_hooks.rs` (الحافظة، فتح الروابط، IME، SafeInsets) مع اختبارات وحدة معزولة.
+   - تحديث `clipboard.rs` و `context.rs` (`safe_insets: [f32; 4]`) و `gpu/mod.rs` (حدود GLES الآمنة، بديل صيغة `Rgba8Unorm`، و `stats_pipe` اختياري حسب دعم `COMPUTE_SHADERS`).
+   - تحديث `app.rs` بإضافة `run_android()`، وأولوية `Vulkan → GLES3 → fallback`، ودورة حياة `suspended()/resumed()` لإعادة بناء `Surface` مع الحفاظ على `Gpu` و `Renderer`، وربط `GoBack/BrowserBack → Escape`.
+2. **دمج `GameActivity` و الجسور الأصلية:**
+   - تحديث `crates/mystify-android` بربط `rust-glass` و `android-activity`، وإزالة التهيئة المزدوجة لـ `ndk_context`، وإضافة `JniAndroidPlatformHooks` و `__android_log_write`، وشاشة Liquid Glass الحقيقية في `android_ui.rs` مع خطوط `SpotifyMixUI-*.ttf`.
+   - ترقية `android/` إلى `GameActivity` (`androidx.games:games-activity:3.0.5`) و `Theme.Mystify` (`shortEdges` cutout) و `AndroidPlatformBridge.kt` (`Chrome Custom Tabs` مع قائمة سماح صارمة `https://`/`http://`، الحافظة، IME، `WindowInsets`)، ورفع الإصدار إلى `0.1.0-alpha.2` (`versionCode = 3`).
+3. **إصلاحات CI واكتشافات المحاكي أثناء المرحلة:**
+   - `3929d30` → `73bfc3e`: جعل `mainHandler` في `AndroidPlatformBridge.kt` تهيئة كسولة (`by lazy`) لاجتياز اختبارات JVM على المضيف.
+   - `73bfc3e` → `0073d1a`: نقل اختبار المحاكي إلى `tests/android/emulator_smoke_a2.sh` لتجاوز تقسيم أسطر `sh -c` في `android-emulator-runner` وإضافة التقاط لقطة الشاشة.
+   - `0073d1a` → `9b94e76` → `4f7707b`: **إصلاح حرج كشفه المحاكي الحقيقي** — تخزين `GlobalRef` لكلاسي `KeystoreBridge` و `AndroidPlatformBridge` داخل `nativeInit` لأن خيوط ART الأصلية لا تستطيع استدعاء `FindClass` مباشرة على كلاسات التطبيق (`<&JClass>::from(cls_ref.as_obj())`).
+4. **بوابات الأمان وترقية CI:** إضافة `tests/security/check_a2.{sh,ps1}`، وترقية `actions/setup-java` إلى `@v5`، وفحص `llvm-readelf -d`، وإضافة وظيفة `android-emulator-smoke` (`API 34 x86_64 SwiftShader`).
+
+### نتائج الاختبارات والأداء والأمان (Alpha — A2)
+- **الاختبارات الوظيفية (`Functional Tests & Performance Baseline` — `4m 13s`):** ✅ نجحت بالكامل:
+  - نواة Mystify + `rustls` + storage + Keystore + `mystify-android`: ✅ (`120s`)
+  - `rust-glass --lib` (يشمل `android_hooks`): ✅ (`4s`)
+  - `mystify` (headless): ✅ (`29s`)
+  - `PlayPlay --release`: **`39s`** | `Keystore AEAD 100 roundtrips`: **`0ms`**
+- **التصريف العابر والـ APK (`Android Cross-Compile (.so) & Debug APK` — `2m 54s`):** ✅ نجح:
+  - `NDK_BUILD_SECONDS`: **`55s`** | `GRADLE_BUILD_SECONDS`: **`68s`**
+  - ELF `NEEDED` (`arm64-v8a`): `[libdl.so, libandroid.so, liblog.so, libm.so, libc.so]` (نظيف تماماً بدون `libc++_shared.so`)
+  - حجم `libmystify_android.so`: **`29 MB`** (`arm64-v8a`) و **`29 MB`** (`x86_64`)
+  - حجم APK المزدوج (`app-debug.apk`): **`60 MB`** (`62,837,460 bytes`)
+- **اختبار المحاكي الحقيقي (`Android Emulator Smoke & Lifecycle Test` — `1m 23s`, API 34 x86_64 SwiftShader):** ✅ نجح بالكامل:
+  - **الإقلاع البارد (`am start -W`):** `TotalTime: 1104 ms` (`WaitTime: 1124 ms`)
+  - **أول إطار GPU (`rust-glass` / Vulkan):**
+    `MYSTIFY_A2_FRAME frame=1 backend=SwiftShader Device (Subzero), Cpu, Vulkan, driver SwiftShader driver`
+    `self_test={"ok":true,"stage":"alpha-a2","storage_ok":true,"keystore_ok":true,"tls_ok":true,"playplay_ok":true,"audio_host":"AAudio"}`
+  - **دورة الحياة `Suspend` (`KEYCODE_HOME`):** `MYSTIFY_A2_SUSPENDED` ✅
+  - **دورة الحياة `Resume`:** `MYSTIFY_A2_RESUMED_FRAME frame=6 ui_ms=101.07 encode_ms=4.93` ✅
+  - **الذاكرة (`dumpsys meminfo`, PID `2116`):** **`TOTAL PSS: 67.5 MB` (`67,501 KB`)** | `TOTAL RSS: 171.6 MB` | `Native Heap: 19.5 MB`
+  - **الاستقرار والأمان أثناء التشغيل:** **0 انهيارات، 0 ANR، 0 تسريب توكنات في `logcat`** ✅
+- **نتائج الأمان (`Security Gate & Dependency Audit` — `10s`):** ✅ نجح بالكامل:
+  - `check_a2.ps1` محلياً: **29/29 ✅** | `check_a2.sh` على CI: ✅
+  - `cargo tree`: **`0 openssl-sys / 0 native-tls`** ✅
+  - `gitleaks 8.24.2`: **0 أسرار مسرّبة** ✅
+  - `cargo-audit` (519 حزمة / 1691 نشرة): **0 ثغرات / 0 CVEs** (4 تحذيرات `unmaintained` قديمة فقط) ✅
+  - صلاحيات APK (`aapt2`): الصلاحيات الأربع الأساسية فقط + `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` ✅
+
+### أين توقفنا بالضبط
+- اكتملت المرحلة **Alpha — A2** بالكامل بنسبة **100% GREEN** (4/4 وظائف CI، وتأكيد حي على Android 14 Emulator بأن واجهة `rust-glass` Liquid Glass + Vulkan + Keystore + `rustls` + PlayPlay VM + AAudio + `Suspend/Resume` تعمل معاً بدون أي انهيار وبـ `67.5 MB PSS` فقط).
+- **آخر Commit تم اختباره على CI:** `4f7707b3b099c4329ec1f23b58aaf67a10cb8cba` (يليه commit توثيق `PROGRESS.md`).
+
+### الخطوة التالية
+- **Alpha — A3 (تتويج إصدار `v0.1.0-alpha.1`):** دمج كامل واجهة **`crates/mystify`** الحقيقية داخل الـ APK مع إزالة قيد `MIN_SIZE` على أندرويد وإضافة التخطيط الاستجابي للهاتف (`< 680pt`: نفس بطاقات وعناصر Liquid Glass مع شريط تنقل سفلي/قائمة منزلقة ومشغل مصغر عائم يفتح `stage.rs`)، وربط زر الرجوع بـ `Desk::escape()`، وإضافة **`MystifyMediaService`** (`MediaSessionService` Foreground Service للتشغيل بالخلفية وإشعار الوسائط وشاشة القفل و `AudioFocusController`)، وفتح تسجيل الدخول Spotify Device Auth في **Chrome Custom Tabs**، مع اختبار رحلة كاملة على المحاكي.
 
 ---
 
