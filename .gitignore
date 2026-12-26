@@ -1,2 +1,20 @@
 /target/
 /dist/
+
+# Android build & IDE artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.apk
+*.aab
+
+# Signing keys & sensitive runtime files (NEVER commit)
+*.keystore
+*.jks
+keystore.properties
+session.json
+.env
+*.pem
+*.key

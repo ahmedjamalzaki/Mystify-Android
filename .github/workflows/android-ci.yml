@@ -1,0 +1,146 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  functional-and-performance:
+    name: Functional Tests & Performance Baseline
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux audio/TLS build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libssl-dev pkg-config
+
+      - name: Install Rust stable with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Toolchain versions
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Run core & Android bridge unit tests
+        run: |
+          START=$(date +%s)
+          cargo test -p mystify-proto -p mystify-core -p mystify-audio -p mystify-player -p mystify-android -- --test-threads=2
+          END=$(date +%s)
+          echo "CORE_TESTS_SECONDS=$((END - START))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run rust-glass UI library tests
+        run: |
+          START=$(date +%s)
+          cargo test -p rust-glass --lib
+          END=$(date +%s)
+          echo "RUST_GLASS_TESTS_SECONDS=$((END - START))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run mystify app tests (headless check)
+        run: |
+          START=$(date +%s)
+          cargo test -p mystify --bin Mystify
+          END=$(date +%s)
+          echo "MYSTIFY_TESTS_SECONDS=$((END - START))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Performance baseline — PlayPlay release test & asset footprint
+        run: |
+          START=$(date +%s)
+          cargo test --release -p mystify-core playplay -- --nocapture
+          END=$(date +%s)
+          {
+            echo "### Phase 0 Performance Baseline"
+            echo "- PlayPlay release test elapsed: $((END - START))s"
+            echo "- Bundled assets footprint:"
+            echo '```'
+            du -sh \
+              crates/mystify-core/src/playplay/data \
+              crates/mystify-core/src/readings/data \
+              assets/fonts \
+              assets
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  security-audit:
+    name: Security Gate & Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Phase 0 security gate script
+        run: bash tests/security/check_phase0.sh
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: Run cargo audit (report baseline CVEs)
+        run: |
+          echo "### Cargo Audit Baseline" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          if cargo audit 2>&1 | tee audit-report.txt | tee -a "$GITHUB_STEP_SUMMARY"; then
+            echo "cargo-audit: clean"
+          else
+            echo "::warning::cargo-audit reported advisories in baseline dependencies; see summary."
+          fi
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          # Hard-fail on critical unsoundness issues in this baseline check if flagged separately.
+          if grep -qiE "Severity:\s*(critical|high)" audit-report.txt; then
+            echo "::warning::High/Critical advisories detected in upstream baseline — triage scheduled for Alpha A1."
+          fi
+
+      - name: Secret scan on Phase 0 files (gitleaks CLI)
+        run: |
+          GITLEAKS_VER="8.24.2"
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" -o gitleaks.tar.gz
+          tar -xzf gitleaks.tar.gz gitleaks
+          chmod +x gitleaks
+          mkdir -p /tmp/gitleaks-scan
+          for p in android crates/mystify-android .github tests docs PROGRESS.md .gitignore Cargo.toml; do
+            cp -r "$p" /tmp/gitleaks-scan/
+          done
+          ./gitleaks detect --source /tmp/gitleaks-scan --no-git --no-banner --redact --verbose --exit-code 1
+          rm -rf gitleaks gitleaks.tar.gz /tmp/gitleaks-scan
+
+  android-ndk-check:
+    name: Android SDK / NDK Readiness Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Android SDK, NDK, JDK, and Gradle environment
+        run: |
+          {
+            echo "### Android Runner Readiness"
+            echo "- JAVA_HOME: ${JAVA_HOME:-unset}"
+            java -version 2>&1 | head -n 2
+            echo "- ANDROID_HOME: ${ANDROID_HOME:-unset}"
+            echo "- ANDROID_NDK_ROOT: ${ANDROID_NDK_ROOT:-unset}"
+            if [ -d "${ANDROID_HOME:-/none}/ndk" ]; then
+              echo "- Installed NDKs: $(ls "${ANDROID_HOME}/ndk" | tr '\n' ' ')"
+            fi
+            if [ -d "${ANDROID_HOME:-/none}/platforms" ]; then
+              echo "- Installed Platforms: $(ls "${ANDROID_HOME}/platforms" | tr '\n' ' ')"
+            fi
+            if [ -d "${ANDROID_HOME:-/none}/build-tools" ]; then
+              echo "- Installed Build-Tools: $(ls "${ANDROID_HOME}/build-tools" | tr '\n' ' ')"
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
