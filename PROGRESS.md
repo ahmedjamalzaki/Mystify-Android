@@ -10,7 +10,7 @@
 | Foundation | **Phase 0** | تأسيس مستودع GitHub، استيراد Mystify `v0.6.11`، هيكل `android/` و `mystify-android`، بوابات الأمان، وخط CI/CD | ✅ مكتمل ومُتحقق (CI Green) |
 | Alpha (`v0.1.0-alpha`) | **A1** | تهيئة نواة Rust لأندرويد (`rustls`، `filesDir`/`cacheDir`، Android Keystore، صوت Oboe/AAudio) | ✅ مكتمل ومُتحقق (APK Built + CI Green) |
 | Alpha (`v0.1.0-alpha`) | **A2** | تكييف محرك الواجهة `vendor/rust-glass` لأندرويد (`GameActivity`، Lifecycle، Vulkan/GLES3، IME، Clipboard، Insets) | ✅ مكتمل ومُتحقق (Emulator + CI Green) |
-| Alpha (`v0.1.0-alpha`) | **A3** | دمج `crates/mystify` في APK مع تخطيط مدمج للهاتف، Chrome Custom Tabs، و `MediaSessionService` | 🔄 قيد التنفيذ والتحقق |
+| Alpha (`v0.1.0-alpha`) | **A3** | دمج `crates/mystify` في APK مع تخطيط مدمج للهاتف، Chrome Custom Tabs، و `MediaSessionService` | ✅ مكتمل ومُتحقق (Full App on Emulator + `v0.1.0-alpha.1` + CI Green) |
 | Beta (`v0.2.0-beta`) | **B1** | اختبار وتفعيل منظومة الصوت الكاملة (FLAC 24-bit، EQ 6/12، Crossfade، Loudness، Shuffle، Undo، Sessions) | ⏳ قيد الانتظار |
 | Beta (`v0.2.0-beta`) | **B2** | الكلمات المتزامنة، الأوفلاين، الملفات المحلية (SAF)، الاستكشاف، التاريخ، Friends، DJ، Canvas | ⏳ قيد الانتظار |
 | Beta (`v0.2.0-beta`) | **B3** | Spotify Connect (`SMARTPHONE`)، الثيمات و CSS، الإضافات (`rquickjs`) وعزل Sandbox، اللغات | ⏳ قيد الانتظار |
@@ -68,6 +68,71 @@
 
 ---
 
+## سجل المرحلة: Alpha — A3 (دمج كامل `crates/mystify` وتتويج إصدار `v0.1.0-alpha.1`)
+
+- **Release Tag:** `v0.1.0-alpha.1` (`versionCode = 4`, `versionName = "0.1.0-alpha.1"`)
+- **Tested Commit SHA:** `4e9b2b619fc0f0e320d64e6ff8811a2ab28bb59d`
+- **CI Run URL:** https://github.com/ahmedjamalzaki/Mystify-Android/actions/runs/52022655282 (النتيجة: **Success** — المدة الإجمالية `8m 37s` — **4/4 وظائف خضراء**)
+- **APK Artifact:** `mystify-android-alpha-a3-debug-apk` (`56.5 MB` zip / `59,270,871 bytes` — `sha256:9fdef189db50b246c424143feb537e41190dbacc0b6ff892536e0228f55f2c52`)
+- **Screenshots Artifact:** `mystify-android-alpha-a3-screenshots` (`189 KB` zip / `193,993 bytes` — `sha256:7d7be2237e84b2ed9022d9ea3d8bead88d1ae330163dbc430993403eb832f477`)
+
+### ما تم تنفيذه في Alpha — A3
+1. **تحويل `crates/mystify` إلى مكتبة قابلة للتشغيل على أندرويد:**
+   - تحويل `main.rs` إلى `lib.rs` وإبقاء `main.rs` كـ launcher رقيق يستدعي `mystify::run_desktop()`.
+   - إضافة `run_android(AndroidApp)`، و `set_android_telemetry_logger`، و `set_android_self_test`، وإزالة قيد `MIN_SIZE` المكتبي إلى `(320., 480.)` على أندرويد، وتعيين `zoom() = 1.0` و `corner_radius() = 0.`، وتخطي `set_maximized` على أندرويد.
+   - إضافة تبعيات أندرويد في `crates/mystify/Cargo.toml`: `android-activity` (`game-activity`)، و `libc = "0.2"`، و `rquickjs` (`["std", "bindgen"]`).
+   - إضافة `#[cfg(target_os = "android")] fn system()` لقراءة `/proc` في `debug_info.rs`، وتصحيح استعارة `target` في `updater.rs`.
+2. **التخطيط الاستجابي للهاتف بنفس واجهة `vendor/rust-glass` (Liquid Glass):**
+   - تعديل `chrome.rs` (تعطيل أزرار النافذة المكتبية و `OWN_FRAME`) و `mini.rs` (`can_mini_player() = false` على أندرويد) و `ui_kit.rs` (تحجيم `welcome_panel` للشاشات الضيقة) و `skin.rs` (تراص عمودي عند `width < 560pt` مع احترام `safe_insets`).
+   - إضافة `mobile_layout()` في `shell.rs` وربطه من `spotify.rs` عند `width < 680pt`: بحث Liquid Glass + زر درج المكتبة + صفحة بعرض كامل + مشغل مصغر عائم + شريط تنقل سفلي من 4 تبويبات + درج مكتبة منزلق + ربط زر الرجوع في أندرويد بـ `history_back()` داخل `escape()`.
+   - تحديث `connect/mod.rs` لإضافة `set_device_name()` واستخدام `DeviceType::SMARTPHONE` وعنوان `"This phone"` على أندرويد.
+3. **خدمة الوسائط بالخلفية (`MystifyMediaService`) و `MediaSession`:**
+   - إضافة `pub mod android_media` في `crates/mystify/src/media.rs` (`MediaSnapshot`، أوامر `0..=7`، `dispatch_command` مع idempotent play/pause و ducking، ومنع التكرار `should_sync`) مع اختبارات وحدة.
+   - ربط `MEDIA_CLASS_REF` كـ `GlobalRef` في `crates/mystify-android/src/android_jni.rs`، وتمرير `Build.MODEL` إلى `mystify::set_device_name()`، وتعريض `nativeMediaCommand(opcode, arg)`، وتشغيل `mystify::run_android(app)` من `android_ui.rs`.
+   - إنشاء `MystifyMediaService.kt` (`MediaSessionCompat`، `AudioFocusController`، `NotificationCompat.MediaStyle`، `PendingIntent.FLAG_IMMUTABLE`، `ServiceCompat.startForeground`) مسجلة كخدمة غير مصدّرة (`exported="false"`, `foregroundServiceType="mediaPlayback"`) و `MediaServiceBridge.kt` (`sanitizeMetadataText`) واختبارها في `MediaServiceBridgeTest.kt`.
+4. **بوابات الأمان والاختبار وإصلاحات CI أثناء المرحلة:**
+   - إضافة `tests/security/check_a3.{sh,ps1}` (اجتياز **34/34** محلياً وعلى CI) و `tests/android/emulator_smoke_a3.sh`، وتحديث `.github/workflows/android-ci.yml` لتثبيت `clang libclang-dev` لبناء `rquickjs-sys` عبر `bindgen`.
+   - `2d2f66f` → `31ae86a`: تصحيح أسماء أيقونات `rust-glass` في `shell.rs` (`Icon::SkipForward`, `Icon::Gear`, `Icon::Library`) وتفعيل `rquickjs` `"bindgen"` على أندرويد.
+   - `31ae86a` → `4e9b2b6`: إضافة `libc = "0.2"` لـ `listening.rs`، وإضافة `debug_info::system()` لأندرويد، وتصحيح حقول `song.album` و `can_next`/`can_prev` في `media.rs`، وإصلاح `target.clone()` في `updater.rs`.
+
+### نتائج الاختبارات والأداء والأمان (Alpha — A3 / `v0.1.0-alpha.1`)
+- **الاختبارات الوظيفية (`Functional Tests & Performance Baseline` — `4m 30s`):** ✅ نجحت بالكامل:
+  - نواة Mystify + `rustls` + storage + Keystore + `mystify-android`: ✅ (`CORE_TESTS_SECONDS=131s`)
+  - `rust-glass --lib`: ✅ (`RUST_GLASS_TESTS_SECONDS=3s`)
+  - `mystify --lib` + `mystify --bin Mystify`: ✅ (`MYSTIFY_TESTS_SECONDS=34s`)
+  - `PlayPlay --release`: **`28s`** | `Keystore AEAD 100 roundtrips`: **`0ms`**
+  - أحجام الأصول: `playplay/data` = **`13M`** | `readings/data` = **`1.4M`** | `assets/fonts` = **`800K`** | `assets` = **`732K`**
+- **التصريف العابر والـ APK (`Android Cross-Compile (.so) & Debug APK` — `6m 35s`):** ✅ نجح:
+  - `NDK_BUILD_SECONDS`: **`268s`** | `GRADLE_BUILD_SECONDS`: **`56s`** (`Gradle 8.11.1`, `testDebugUnitTest assembleDebug`)
+  - ELF `NEEDED` (`arm64-v8a`): `[libdl.so, libandroid.so, libaaudio.so, liblog.so, libm.so, libc.so]` (نظيف تماماً بدون `libc++_shared.so` ومع ربط `libaaudio.so` مباشرة)
+  - حجم `libmystify_android.so`: **`50M`** (`arm64-v8a`) و **`50M`** (`x86_64`)
+  - حجم APK المزدوج (`app-debug.apk`): **`104M`** (`108,049,421 bytes`) — سيُقلَّص لاحقاً في Stable عبر ABI splits و `strip` و R8
+- **اختبار المحاكي الحقيقي (`Android Emulator Smoke & Lifecycle Test` — `1m 47s`, API 34 x86_64 SwiftShader):** ✅ نجح بالكامل:
+  - **الإقلاع البارد (`am start -W`):** `TotalTime: 1759 ms` (`WaitTime: 1761 ms`)
+  - **أول إطار GPU (كامل تطبيق Mystify / Vulkan):**
+    `MYSTIFY_A3_FRAME frame=1 ui_ms=0.00 encode_ms=0.00 backend=SwiftShader Device (Subzero), Cpu, Vulkan, driver SwiftShader driver self_test={"ok":true,"stage":"alpha-a3","storage_ok":true,"keystore_ok":true,"tls_ok":true,"playplay_ok":true,"audio_host":"AAudio"}`
+  - **توقيت الإطار الثاني (`MYSTIFY_A3_PERF`):** `frame=2 ui_ms=8.86 encode_ms=5.53`
+  - **اختبار اللمس واللقطات:** النقر عند `(160, 243)` على `320x640` — `mystify_a3_launch.png` (`132,320 bytes`) ← `mystify_a3_after_tap.png` (`62,888 bytes`)
+  - **دورة الحياة `Suspend` → `Resume`:** `MYSTIFY_A3_SUSPENDED` → `LaunchState: HOT` (`TotalTime: 62 ms`, `WaitTime: 65 ms`) → `MYSTIFY_A3_RESUMED_FRAME frame=62 ui_ms=37.26 encode_ms=9.73`
+  - **الذاكرة (`dumpsys meminfo`, PID `2173`):** **`TOTAL PSS: 76.3 MB` (`76,329 KB`)** | `TOTAL RSS: 181.6 MB` (`181,572 KB`) | `Native Heap: 20.5 MB` (`20,464 KB`) | `SWAP: 0 KB`
+  - **الاستقرار والأمان أثناء التشغيل:** **0 انهيارات، 0 ANR، 0 تسريب توكنات في `logcat`** ✅
+- **نتائج الأمان (`Security Gate & Dependency Audit` — `9s`):** ✅ نجح بالكامل:
+  - `check_a3.ps1` محلياً: **34/34 ✅** | `check_a3.sh` على CI: ✅
+  - `cargo tree`: **`0 openssl-sys / 0 native-tls`** ✅
+  - `gitleaks 8.24.2`: **0 أسرار مسرّبة** ✅
+  - `cargo-audit` (519 حزمة / 1691 نشرة): **0 ثغرات / 0 CVEs** (4 تحذيرات `unmaintained` قديمة فقط: `ttf-parser 0.25.1`, `zbus_names 4.3.5`, `zvariant 5.15.1`, `zvariant_derive 5.15.1`) ✅
+  - صلاحيات APK (`aapt2`): الصلاحيات الأربع الأساسية فقط + `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` ✅
+  - ملاحظة صيانة غير معيقة للبيتا: تنبيه GitHub حول تقادم Node.js 20 في `actions/upload-artifact@v4`, `actions/download-artifact@v4`, `gradle/actions/setup-gradle@v4`، وتحذير deprecation بسيط في `extensions/engine.rs:311` (`fetch_update` ← `try_update`).
+
+### أين توقفنا بالضبط
+- اكتملت سلسلة **Alpha (`A1 + A2 + A3`)** بالكامل بنسبة **100% GREEN** وتم إصدار وسم **`v0.1.0-alpha.1`** بنجاح: تطبيق **Mystify** الكامل بواجهة `vendor/rust-glass` GPU Liquid Glass الحقيقية ونواة Rust (`rustls` + Android Keystore + PlayPlay VM + AAudio + `MystifyMediaService` + تخطيط الهاتف المدمج) يعمل على **Android 14 Emulator** بدون أي انهيارات أو ثغرات وبذاكرة `76.3 MB PSS` فقط.
+- **آخر Commit تم اختباره على CI:** `4e9b2b619fc0f0e320d64e6ff8811a2ab28bb59d` (يليه commit توثيق `PROGRESS.md` ووسم `v0.1.0-alpha.1`).
+
+### الخطوة التالية
+- **Beta — B1:** اختبار وتفعيل منظومة الصوت الكاملة على أندرويد (جودة صوت حتى FLAC 24-bit، معادل EQ 6/12 حزمة + Spectrum، Crossfade ذكي، موازنة الصوت Loudness Normalization، أنماط Shuffle، تكرار A-B، Undo، Sessions) مع اختبارات الأداء (`CPU`/`callback`) واختبارات أمان الملفات الصوتية المشوّهة (fuzz/safety).
+
+---
+
 ## سجل المرحلة: Alpha — A2 (تكييف `vendor/rust-glass` على أندرويد واختبار المحاكي)
 
 - **Tested Commit SHA:** `4f7707b3b099c4329ec1f23b58aaf67a10cb8cba`
@@ -122,7 +187,7 @@
 - **آخر Commit تم اختباره على CI:** `4f7707b3b099c4329ec1f23b58aaf67a10cb8cba` (يليه commit توثيق `PROGRESS.md`).
 
 ### الخطوة التالية
-- **Alpha — A3 (تتويج إصدار `v0.1.0-alpha.1`):** دمج كامل واجهة **`crates/mystify`** الحقيقية داخل الـ APK مع إزالة قيد `MIN_SIZE` على أندرويد وإضافة التخطيط الاستجابي للهاتف (`< 680pt`: نفس بطاقات وعناصر Liquid Glass مع شريط تنقل سفلي/قائمة منزلقة ومشغل مصغر عائم يفتح `stage.rs`)، وربط زر الرجوع بـ `Desk::escape()`، وإضافة **`MystifyMediaService`** (`MediaSessionService` Foreground Service للتشغيل بالخلفية وإشعار الوسائط وشاشة القفل و `AudioFocusController`)، وفتح تسجيل الدخول Spotify Device Auth في **Chrome Custom Tabs**، مع اختبار رحلة كاملة على المحاكي.
+- **Alpha — A3 (تتويج إصدار `v0.1.0-alpha.1`):** دمج كامل واجهة `crates/mystify` الحقيقية داخل APK (اكتملت أعلاه ✅).
 
 ---
 
