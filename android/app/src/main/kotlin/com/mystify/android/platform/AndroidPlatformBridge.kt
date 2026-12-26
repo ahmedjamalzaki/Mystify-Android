@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicReference
 object AndroidPlatformBridge {
     private val activityRef = AtomicReference<WeakReference<Activity>?>(null)
     private val safeInsets = AtomicReference(floatArrayOf(0f, 0f, 0f, 0f))
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     fun attach(activity: Activity) {
         activityRef.set(WeakReference(activity))
