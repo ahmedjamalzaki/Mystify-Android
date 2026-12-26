@@ -1,7 +1,7 @@
 //! Android JNI bridge connecting `com.mystify.android.NativeBridge`,
 //! `KeystoreBridge`, and `AndroidPlatformBridge` to Rust core and `rust-glass`.
 
-use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JString, JValue};
+use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jstring, JNI_FALSE, JNI_TRUE};
 use jni::{JNIEnv, JavaVM};
 use mystify_core::login::keystore::{self, KeystoreProvider};
@@ -14,6 +14,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 static JVM: OnceLock<JavaVM> = OnceLock::new();
+// Cache app-classloader GlobalRefs during nativeInit (Java thread) because
+// native-attached threads on Android ART cannot FindClass app classes directly.
+static KEYSTORE_CLASS_REF: OnceLock<GlobalRef> = OnceLock::new();
+static PLATFORM_CLASS_REF: OnceLock<GlobalRef> = OnceLock::new();
 
 const KEYSTORE_CLASS: &str = "com/mystify/android/security/KeystoreBridge";
 const PLATFORM_CLASS: &str = "com/mystify/android/platform/AndroidPlatformBridge";
@@ -45,6 +49,9 @@ impl JniKeystoreProvider {
         let vm = JVM
             .get()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "JavaVM not initialized"))?;
+        let cls_ref = KEYSTORE_CLASS_REF
+            .get()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "KeystoreBridge class not cached"))?;
         let mut env = vm
             .attach_current_thread()
             .map_err(|e| io::Error::other(format!("attach_current_thread: {e}")))?;
@@ -53,9 +60,10 @@ impl JniKeystoreProvider {
             .byte_array_from_slice(input)
             .map_err(|e| io::Error::other(format!("byte_array_from_slice: {e}")))?;
         let arg_obj = JObject::from(arg);
+        let cls = JClass::from(cls_ref.as_obj());
 
         let result =
-            env.call_static_method(KEYSTORE_CLASS, method, "([B)[B", &[JValue::Object(&arg_obj)]);
+            env.call_static_method(cls, method, "([B)[B", &[JValue::Object(&arg_obj)]);
         let value = match result {
             Ok(v) => v,
             Err(e) => {
@@ -94,9 +102,11 @@ struct JniAndroidPlatformHooks;
 impl AndroidPlatformHooks for JniAndroidPlatformHooks {
     fn clipboard_get(&self) -> Option<String> {
         let vm = JVM.get()?;
+        let cls_ref = PLATFORM_CLASS_REF.get()?;
         let mut env = vm.attach_current_thread().ok()?;
+        let cls = JClass::from(cls_ref.as_obj());
         let value = env
-            .call_static_method(PLATFORM_CLASS, "clipboardGet", "()Ljava/lang/String;", &[])
+            .call_static_method(cls, "clipboardGet", "()Ljava/lang/String;", &[])
             .map_err(|_| clear_java_exception(&mut env))
             .ok()?;
         let obj = value.l().ok()?;
@@ -109,12 +119,14 @@ impl AndroidPlatformHooks for JniAndroidPlatformHooks {
 
     fn clipboard_set(&self, text: &str) {
         let Some(vm) = JVM.get() else { return };
+        let Some(cls_ref) = PLATFORM_CLASS_REF.get() else { return };
         let Ok(mut env) = vm.attach_current_thread() else { return };
         let Ok(jstr) = env.new_string(text) else { return };
         let obj = JObject::from(jstr);
+        let cls = JClass::from(cls_ref.as_obj());
         if env
             .call_static_method(
-                PLATFORM_CLASS,
+                cls,
                 "clipboardSet",
                 "(Ljava/lang/String;)V",
                 &[JValue::Object(&obj)],
@@ -130,12 +142,14 @@ impl AndroidPlatformHooks for JniAndroidPlatformHooks {
             return;
         }
         let Some(vm) = JVM.get() else { return };
+        let Some(cls_ref) = PLATFORM_CLASS_REF.get() else { return };
         let Ok(mut env) = vm.attach_current_thread() else { return };
         let Ok(jstr) = env.new_string(url) else { return };
         let obj = JObject::from(jstr);
+        let cls = JClass::from(cls_ref.as_obj());
         if env
             .call_static_method(
-                PLATFORM_CLASS,
+                cls,
                 "openUrl",
                 "(Ljava/lang/String;)V",
                 &[JValue::Object(&obj)],
@@ -148,10 +162,12 @@ impl AndroidPlatformHooks for JniAndroidPlatformHooks {
 
     fn set_ime_visible(&self, visible: bool) {
         let Some(vm) = JVM.get() else { return };
+        let Some(cls_ref) = PLATFORM_CLASS_REF.get() else { return };
         let Ok(mut env) = vm.attach_current_thread() else { return };
         let flag = if visible { JNI_TRUE } else { JNI_FALSE };
+        let cls = JClass::from(cls_ref.as_obj());
         if env
-            .call_static_method(PLATFORM_CLASS, "setImeVisible", "(Z)V", &[JValue::Bool(flag)])
+            .call_static_method(cls, "setImeVisible", "(Z)V", &[JValue::Bool(flag)])
             .is_err()
         {
             clear_java_exception(&mut env);
@@ -160,8 +176,10 @@ impl AndroidPlatformHooks for JniAndroidPlatformHooks {
 
     fn safe_insets_px(&self) -> [f32; 4] {
         let Some(vm) = JVM.get() else { return [0.0; 4] };
+        let Some(cls_ref) = PLATFORM_CLASS_REF.get() else { return [0.0; 4] };
         let Ok(mut env) = vm.attach_current_thread() else { return [0.0; 4] };
-        let value = match env.call_static_method(PLATFORM_CLASS, "safeInsetsPx", "()[F", &[]) {
+        let cls = JClass::from(cls_ref.as_obj());
+        let value = match env.call_static_method(cls, "safeInsetsPx", "()[F", &[]) {
             Ok(v) => v,
             Err(_) => {
                 clear_java_exception(&mut env);
@@ -202,6 +220,24 @@ fn init_inner(
         let vm = env.get_java_vm().map_err(|e| format!("get_java_vm: {e}"))?;
         let _ = JVM.set(vm);
     }
+    if KEYSTORE_CLASS_REF.get().is_none() {
+        let cls = env
+            .find_class(KEYSTORE_CLASS)
+            .map_err(|e| format!("find_class({KEYSTORE_CLASS}): {e}"))?;
+        let gref = env
+            .new_global_ref(cls)
+            .map_err(|e| format!("new_global_ref({KEYSTORE_CLASS}): {e}"))?;
+        let _ = KEYSTORE_CLASS_REF.set(gref);
+    }
+    if PLATFORM_CLASS_REF.get().is_none() {
+        let cls = env
+            .find_class(PLATFORM_CLASS)
+            .map_err(|e| format!("find_class({PLATFORM_CLASS}): {e}"))?;
+        let gref = env
+            .new_global_ref(cls)
+            .map_err(|e| format!("new_global_ref({PLATFORM_CLASS}): {e}"))?;
+        let _ = PLATFORM_CLASS_REF.set(gref);
+    }
 
     mystify_core::user_data::set_storage_dirs(
         PathBuf::from(files).join("mystify"),
@@ -217,7 +253,13 @@ pub(crate) fn run_self_test() -> String {
     let cache_dir = mystify_core::user_data::cache_dir();
     let storage_ok = !data_dir.as_os_str().is_empty() && !cache_dir.as_os_str().is_empty();
 
-    let keystore_ok = keystore::self_test_roundtrip().unwrap_or(false);
+    let keystore_ok = match keystore::self_test_roundtrip() {
+        Ok(ok) => ok,
+        Err(e) => {
+            android_log_info("MystifyAndroid", &format!("KEYSTORE_SELFTEST_ERR {e}"));
+            false
+        }
+    };
     let tls_ok = mystify_core::proxy::ProxySettings::default()
         .client_builder()
         .build()

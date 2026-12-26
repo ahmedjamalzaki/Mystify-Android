@@ -142,11 +142,20 @@ impl App for A2GlassHost {
 
         if !self.logged_first_frame {
             self.logged_first_frame = true;
+            ctx.request_repaint();
             android_jni::android_log_info(
                 LOG_TAG,
                 &format!(
                     "MYSTIFY_A2_FRAME frame={} ui_ms={:.2} encode_ms={:.2} backend={} self_test={}",
                     self.frames_drawn, info.last.ui_ms, info.last.encode_ms, ctx.graphics, self.self_test
+                ),
+            );
+        } else if self.frames_drawn == 2 {
+            android_jni::android_log_info(
+                LOG_TAG,
+                &format!(
+                    "MYSTIFY_A2_PERF frame={} ui_ms={:.2} encode_ms={:.2} interval_ms={:.2}",
+                    self.frames_drawn, info.last.ui_ms, info.last.encode_ms, info.last.interval_ms
                 ),
             );
         } else if self.suspended && !self.logged_resumed {

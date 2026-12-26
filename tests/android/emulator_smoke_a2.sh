@@ -85,6 +85,7 @@ if echo "$FULL_LOG" | grep -qE '(access_token|refresh_token|selftest-access-prob
   exit 1
 fi
 
+PERF_LINE=$(adb logcat -d -s MystifyAndroid:I | grep 'MYSTIFY_A2_PERF' | head -n 1 || true)
 MEMINFO=$(adb shell dumpsys meminfo com.mystify.android | grep -E 'TOTAL PSS|TOTAL RSS|Graphics|GL mtrack|Native Heap' || true)
 {
   echo "### Alpha A2 Android Emulator Smoke Test (API 34, x86_64 SwiftShader)"
@@ -93,6 +94,7 @@ MEMINFO=$(adb shell dumpsys meminfo com.mystify.android | grep -E 'TOTAL PSS|TOT
   echo "$START_OUT"
   echo '```'
   echo "- **First GPU Frame (rust-glass):** $FRAME_LINE"
+  echo "- **Frame Timing (frame #2):** ${PERF_LINE:-n/a}"
   echo "- **Suspend Lifecycle:** $SUSP_LINE"
   echo "- **Resume GPU Frame:** $RESUME_LINE"
   echo "- **Process Alive PID:** $PID (0 crashes, 0 ANRs, 0 token leaks)"
