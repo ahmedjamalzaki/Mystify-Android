@@ -8,7 +8,7 @@
 | النسخة | المرحلة | الوصف | الحالة |
 | --- | --- | --- | --- |
 | Foundation | **Phase 0** | تأسيس مستودع GitHub، استيراد Mystify `v0.6.11`، هيكل `android/` و `mystify-android`، بوابات الأمان، وخط CI/CD | ✅ مكتمل ومُتحقق (CI Green) |
-| Alpha (`v0.1.0-alpha`) | **A1** | تهيئة نواة Rust لأندرويد (`rustls`، `filesDir`/`cacheDir`، Android Keystore، صوت Oboe/AAudio) | 🔄 قيد التنفيذ والتحقق |
+| Alpha (`v0.1.0-alpha`) | **A1** | تهيئة نواة Rust لأندرويد (`rustls`، `filesDir`/`cacheDir`، Android Keystore، صوت Oboe/AAudio) | ✅ مكتمل ومُتحقق (APK Built + CI Green) |
 | Alpha (`v0.1.0-alpha`) | **A2** | تكييف محرك الواجهة `vendor/rust-glass` لأندرويد (`GameActivity`، Lifecycle، Vulkan/GLES3، IME، Clipboard، Insets) | ⏳ قيد الانتظار |
 | Alpha (`v0.1.0-alpha`) | **A3** | دمج `crates/mystify` في APK مع تخطيط مدمج للهاتف، Chrome Custom Tabs، و `MediaSessionService` | ⏳ قيد الانتظار |
 | Beta (`v0.2.0-beta`) | **B1** | اختبار وتفعيل منظومة الصوت الكاملة (FLAC 24-bit، EQ 6/12، Crossfade، Loudness، Shuffle، Undo، Sessions) | ⏳ قيد الانتظار |
@@ -64,4 +64,52 @@
 - **آخر Commit تم اختباره على CI:** `580dbe62736960fde1e6ff53ff0dcc0d9bca97d2` (ويليه commit تحديث `PROGRESS.md` هذا فقط).
 
 ### الخطوة التالية
-- **Alpha — A1:** تبديل `reqwest` من OpenSSL/native-tls إلى `rustls`، إضافة مسارات تخزين أندرويد (`filesDir`/`cacheDir`) وتشفير الجلسة بـ **Android Keystore**، وتهيئة إخراج الصوت عبر `cpal`/Oboe مع نجاح cross-compile لـ `aarch64-linux-android` و `x86_64-linux-android`، واختبارات الأداء والأمان الخاصة بـ A1.
+- **Alpha — A2:** تكييف محرك الواجهة `vendor/rust-glass` للعمل على أندرويد (`GameActivity` + `winit` + `wgpu` مع Vulkan→GLES3 fallback، إدارة `Resumed`/`Suspended` لـ Surface، جسر الحافظة JNI بدل `arboard`، تعطيل `accesskit_winit` على أندرويد، وتمرير IME و `WindowInsets`) مع ترقية `actions/setup-java@v4` إلى `@v5` وتجربة التشغيل على محاكي أندرويد.
+
+---
+
+## سجل المرحلة: Alpha — A1 (تهيئة نواة Rust لأندرويد وبناء أول APK)
+
+- **Tested Commit SHA:** `701d3c1bba479e303688d159d77110c7a7fffba3`
+- **CI Run URL:** https://github.com/ahmedjamalzaki/Mystify-Android/actions/runs/52008764823 (النتيجة: **Success** — المدة الإجمالية `5m 40s`)
+- **APK Artifact:** `mystify-android-alpha-a1-debug-apk` (`30.8 MB` zip — `sha256:1bf6ace828dea0d12059b11b16aa18b9481702fd7f3376836b22760ef2be8ecd`)
+
+### ما تم تنفيذه في Alpha — A1
+1. **TLS نقي بلغة Rust (`rustls`):** تبديل `reqwest` في `Cargo.toml` إلى `default-features = false` مع `rustls-tls`, `http2`, `charset`, `system-proxy`, `json`, `socks` (إزالة OpenSSL و `native-tls` بالكامل من شجرة أندرويد، وإزالة `libssl-dev` من CI).
+2. **مسارات تخزين أندرويد (`crates/mystify-core/src/user_data.rs`):** إضافة `set_storage_dirs(data_dir, cache_dir)` و `cache_dir()` مع اختبارات معزولة آمنة للتوازي.
+3. **تشفير الجلسة عبر Android Keystore:**
+   - إنشاء `crates/mystify-core/src/login/keystore.rs` (AES-256-GCM عبر مزود `KeystoreProvider`، تصفير الذاكرة عبر `Zeroizing`، فشل مغلق fail-closed عند غياب المزود، و `self_test_roundtrip()` لا يلمس `session.json` الحقيقي).
+   - ربط `keystore` داخل `crates/mystify-core/src/login.rs` لمعمارية `target_os = "android"`.
+   - إنشاء `KeystoreBridge.kt` بـ `AndroidKeyStore` + `AES/GCM/NoPadding` + مفتاح 256-bit + `setRandomizedEncryptionRequired(true)` + AAD، واختبارات Kotlin JVM (`KeystoreFormatTest.kt`).
+4. **جسر الصوت و JNI:**
+   - إضافة `audio_host_name()` في `crates/mystify-audio/src/playback.rs` للتحقق من `cpal`/AAudio.
+   - إنشاء `crates/mystify-android/src/android_jni.rs` (`jni 0.21` + `ndk-context 0.1`) لتهيئة سياق أندرويد ومسارات التخزين ومزود Keystore وفحص `PlayPlayEngine`.
+   - إنشاء `NativeBridge.kt` و `AudioFocusController.kt` وتحديث `MainActivity.kt` (إصدار `0.1.0-alpha.1` / `versionCode = 2`).
+5. **بوابات الأمان و CI/CD:** إضافة `tests/security/check_a1.{sh,ps1}` وترقية `.github/workflows/android-ci.yml` إلى `actions/checkout@v7`، وبناء `libmystify_android.so` لمعماريتي `arm64-v8a` و `x86_64` عبر `cargo-ndk --platform 26` + تجميع `app-debug.apk` عبر JDK 17 و Gradle 8.11.1.
+6. **إصلاحات CI أثناء المرحلة:**
+   - `80e2391` → `c8cecc4`: استبدال `taiki-e/install-action@cargo-ndk` بـ `cargo install cargo-ndk --locked`، وإضافة `# gitleaks:allow` لسطر التحقق النصي `AES/GCM/NoPadding` داخل `check_a1.{sh,ps1}`.
+   - `c8cecc4` → `701d3c1`: استخدام العلم الصريح `--platform 26` مع `cargo-ndk v4.1.2`.
+
+### نتائج الاختبارات والأداء والأمان (Alpha — A1)
+- **الاختبارات الوظيفية (`Functional Tests & Performance Baseline` — `3m 35s`):** ✅ نجحت بالكامل:
+  - `mystify-proto`, `mystify-core`, `mystify-audio`, `mystify-player`, `mystify-android` (incl. `rustls`, storage, Keystore): ✅ (`90s`)
+  - `rust-glass` (`--lib`): ✅ (`6s`)
+  - `mystify` (`--bin Mystify` headless): ✅ (`23s`)
+  - `gradle testDebugUnitTest assembleDebug`: ✅ (`104s`)
+- **نتائج الأداء والحجم:**
+  - `PlayPlay --release`: **`29s`** (انخفض من `68s` في البناء البارد)
+  - `Keystore AEAD` (100 عملية تشفير + فك تشفير): **`0ms`** (`< 1ms`)
+  - زمن التصريف العابر `cargo ndk` (`arm64-v8a` + `x86_64` `--release`): **`148s`**
+  - حجم `libmystify_android.so` (`arm64-v8a`): **`17 MB`** | (`x86_64`): **`17 MB`**
+  - حجم **APK المزدوج (`app-debug.apk`)**: **`37 MB`** (`38,768,917 bytes`)
+- **نتائج الأمان (`Security Gate & Dependency Audit` — `13s`):** ✅ نجح بالكامل:
+  - فحص الأمان المحلي (`check_a1.ps1`): **23/23 ✅** | على CI (`check_a1.sh`): ✅
+  - فحص شجرة اعتماديات أندرويد (`cargo tree`): **`0 openssl-sys / 0 native-tls`** ✅
+  - `gitleaks 8.24.2`: **0 أسرار مسرّبة** ✅
+  - `cargo-audit` (519 حزمة / 1691 نشرة): **0 ثغرات / 0 CVEs** (4 تحذيرات `unmaintained` قديمة فقط) ✅
+  - صلاحيات APK (`aapt2 dump permissions`): الصلاحيات الأربع الأساسية فقط (`INTERNET`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `POST_NOTIFICATIONS`) + صلاحية AndroidX الداخلية `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` ✅
+
+### أين توقفنا بالضبط
+- اكتملت المرحلة **Alpha — A1** بالكامل، وتم بناء أول ملف APK حقيقي يضم نواة Mystify الكاملة ومكتبات `.so` للمعماريتين (`arm64-v8a` و `x86_64`) مع اجتياز جميع اختبارات الأداء والأمان.
+- ملاحظة غير معيقة للتحسين في A2: GitHub نبّه أن `actions/setup-java@v4` قديم ويفضّل الترقية إلى `v5`.
+- **آخر Commit تم اختباره على CI:** `701d3c1bba479e303688d159d77110c7a7fffba3` (يليه commit توثيق `PROGRESS.md`).
