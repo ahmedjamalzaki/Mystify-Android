@@ -15,6 +15,8 @@ use std::time::Duration;
 mod dpapi;
 #[cfg(target_os = "macos")]
 mod keychain;
+#[cfg(any(target_os = "android", test))]
+pub mod keystore;
 
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const DEVICE_AUTHORIZE_URL: &str = "https://accounts.spotify.com/oauth2/device/authorize";
@@ -73,7 +75,7 @@ pub fn session_path() -> PathBuf {
 }
 
 pub fn load_stored_session() -> Option<StoredSession> {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "android"))]
     let _writer = SESSION_WRITER.lock().unwrap_or_else(|e| e.into_inner());
     read_session(&session_path())
 }
@@ -97,7 +99,9 @@ pub(crate) fn read_private<T: DeserializeOwned>(path: &Path) -> Result<(T, bool)
     return dpapi::decode(bytes);
     #[cfg(target_os = "macos")]
     return keychain::decode(bytes);
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    return keystore::decode(bytes);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
     Ok((serde_json::from_slice(&bytes)?, false))
 }
 
@@ -117,7 +121,9 @@ pub(crate) fn write_private(path: &Path, value: &impl Serialize) -> Result<(), S
     let data = dpapi::encode(value)?;
     #[cfg(target_os = "macos")]
     let data = keychain::encode(value)?;
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    let data = keystore::encode(value)?;
+    #[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
     let data = serde_json::to_vec_pretty(value)?;
     let tmp = path.with_extension("json.tmp");
     #[cfg(unix)]

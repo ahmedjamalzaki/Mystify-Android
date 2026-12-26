@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 /// The folder of the app where the system keeps such folders.
 fn system_dir(name: &str) -> PathBuf {
@@ -31,9 +31,29 @@ const OLD: &str = "rustify";
 const PREVIOUS: &str = "stopify";
 const NAMES: [&str; 3] = ["mystify", PREVIOUS, OLD];
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+static CUSTOM_DATA_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+static CUSTOM_CACHE_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Overrides the application data and cache directories (used on Android to
+/// point at `Context.filesDir` and `Context.cacheDir`).
+pub fn set_storage_dirs(data_dir: PathBuf, cache_dir: PathBuf) {
+    *CUSTOM_DATA_DIR.write().unwrap_or_else(|e| e.into_inner()) = Some(data_dir);
+    *CUSTOM_CACHE_DIR.write().unwrap_or_else(|e| e.into_inner()) = Some(cache_dir);
+}
 
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = CUSTOM_DATA_DIR.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return dir.clone();
+    }
     system_dir(NAMES[ACTIVE.load(Ordering::Relaxed)])
+}
+
+/// Evictable cache directory (covers, pages). Falls back to `data_dir()/cache`.
+pub fn cache_dir() -> PathBuf {
+    if let Some(dir) = CUSTOM_CACHE_DIR.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return dir.clone();
+    }
+    data_dir().join("cache")
 }
 
 /// Prefer the newest profile. Never combine profiles or overwrite an existing one.
@@ -289,6 +309,25 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].uri, "spotify:track:a");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_storage_dirs_override_and_restore() {
+        static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                *CUSTOM_DATA_DIR.write().unwrap_or_else(|e| e.into_inner()) = None;
+                *CUSTOM_CACHE_DIR.write().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+        }
+        let _lock = GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = Restore;
+        let data = PathBuf::from("/tmp/mystify-android-files-test");
+        let cache = PathBuf::from("/tmp/mystify-android-cache-test");
+        set_storage_dirs(data.clone(), cache.clone());
+        assert_eq!(data_dir(), data);
+        assert_eq!(cache_dir(), cache);
     }
 
     #[test]

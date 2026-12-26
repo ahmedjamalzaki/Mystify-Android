@@ -19,12 +19,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux audio/TLS build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libssl-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
 
       - name: Install Rust stable with Android targets
         uses: dtolnay/rust-toolchain@stable
@@ -39,10 +39,10 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Run core & Android bridge unit tests
+      - name: Run core & Android bridge unit tests (includes rustls, storage, Keystore)
         run: |
           START=$(date +%s)
-          cargo test -p mystify-proto -p mystify-core -p mystify-audio -p mystify-player -p mystify-android -- --test-threads=2
+          cargo test -p mystify-proto -p mystify-core -p mystify-audio -p mystify-player -p mystify-android -- --test-threads=2 --nocapture
           END=$(date +%s)
           echo "CORE_TESTS_SECONDS=$((END - START))" | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -60,14 +60,16 @@ jobs:
           END=$(date +%s)
           echo "MYSTIFY_TESTS_SECONDS=$((END - START))" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Performance baseline — PlayPlay release test & asset footprint
+      - name: Performance baseline — PlayPlay & Keystore release benchmark
         run: |
           START=$(date +%s)
           cargo test --release -p mystify-core playplay -- --nocapture
           END=$(date +%s)
+          KS_OUT=$(cargo test --release -p mystify-core perf_100_roundtrips_under_budget -- --nocapture | grep 'keystore_100_roundtrips_ms=' || true)
           {
-            echo "### Phase 0 Performance Baseline"
+            echo "### Alpha A1 Performance Metrics"
             echo "- PlayPlay release test elapsed: $((END - START))s"
+            echo "- Keystore AEAD micro-benchmark: ${KS_OUT:-n/a}"
             echo "- Bundled assets footprint:"
             echo '```'
             du -sh \
@@ -83,64 +85,121 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Run Phase 0 security gate script
-        run: bash tests/security/check_phase0.sh
+      - name: Run Phase 0 + Alpha A1 security gate script
+        run: bash tests/security/check_a1.sh
 
       - name: Install cargo-audit
         uses: taiki-e/install-action@cargo-audit
 
       - name: Run cargo audit (report baseline CVEs)
         run: |
-          echo "### Cargo Audit Baseline" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Cargo Audit Report (Alpha A1)" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           if cargo audit 2>&1 | tee audit-report.txt | tee -a "$GITHUB_STEP_SUMMARY"; then
             echo "cargo-audit: clean"
           else
-            echo "::warning::cargo-audit reported advisories in baseline dependencies; see summary."
+            echo "::warning::cargo-audit reported advisories; see summary."
           fi
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          # Hard-fail on critical unsoundness issues in this baseline check if flagged separately.
           if grep -qiE "Severity:\s*(critical|high)" audit-report.txt; then
-            echo "::warning::High/Critical advisories detected in upstream baseline — triage scheduled for Alpha A1."
+            echo "::error::High/Critical advisory detected in Cargo.lock!"
+            exit 1
           fi
 
-      - name: Secret scan on Phase 0 files (gitleaks CLI)
+      - name: Secret scan on Phase 0 + A1 files (gitleaks CLI)
         run: |
           GITLEAKS_VER="8.24.2"
           curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" -o gitleaks.tar.gz
           tar -xzf gitleaks.tar.gz gitleaks
           chmod +x gitleaks
           mkdir -p /tmp/gitleaks-scan
-          for p in android crates/mystify-android .github tests docs PROGRESS.md .gitignore Cargo.toml; do
+          for p in android crates/mystify-android crates/mystify-core/src/login/keystore.rs .github tests docs PROGRESS.md .gitignore Cargo.toml; do
             cp -r "$p" /tmp/gitleaks-scan/
           done
           ./gitleaks detect --source /tmp/gitleaks-scan --no-git --no-banner --redact --verbose --exit-code 1
           rm -rf gitleaks gitleaks.tar.gz /tmp/gitleaks-scan
 
-  android-ndk-check:
-    name: Android SDK / NDK Readiness Check
+  android-cross-compile-and-apk:
+    name: Android Cross-Compile (.so) & Debug APK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Inspect Android SDK, NDK, JDK, and Gradle environment
+      - name: Set up Temurin JDK 17 (required by AGP 8.7.3)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Install Rust stable with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Security Gate — Verify zero OpenSSL / native-tls in Android tree
         run: |
+          TREE=$(cargo tree --target aarch64-linux-android -p mystify-android)
+          if echo "$TREE" | grep -qE '(openssl-sys|native-tls)'; then
+            echo "::error::OpenSSL/native-tls leaked into Android dependency tree!"
+            echo "$TREE" | grep -E '(openssl-sys|native-tls)'
+            exit 1
+          fi
+          echo "Android dependency tree clean: 0 openssl-sys / 0 native-tls." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Cross-compile libmystify_android.so (arm64-v8a & x86_64, API 26)
+        run: |
+          START=$(date +%s)
+          cargo ndk -t arm64-v8a -t x86_64 -p 26 -o android/app/src/main/jniLibs build --release -p mystify-android
+          END=$(date +%s)
+          echo "NDK_BUILD_SECONDS=$((END - START))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run Kotlin unit tests & assemble Debug APK
+        working-directory: android
+        run: |
+          START=$(date +%s)
+          gradle testDebugUnitTest assembleDebug --no-daemon
+          END=$(date +%s)
+          echo "GRADLE_BUILD_SECONDS=$((END - START))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify APK native libs, permissions, and sizes
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          LIST=$(unzip -l "$APK")
+          echo "$LIST" | grep -q 'lib/arm64-v8a/libmystify_android.so'
+          echo "$LIST" | grep -q 'lib/x86_64/libmystify_android.so'
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
+          PERMS=$("$AAPT2" dump permissions "$APK")
           {
-            echo "### Android Runner Readiness"
-            echo "- JAVA_HOME: ${JAVA_HOME:-unset}"
-            java -version 2>&1 | head -n 2
-            echo "- ANDROID_HOME: ${ANDROID_HOME:-unset}"
-            echo "- ANDROID_NDK_ROOT: ${ANDROID_NDK_ROOT:-unset}"
-            if [ -d "${ANDROID_HOME:-/none}/ndk" ]; then
-              echo "- Installed NDKs: $(ls "${ANDROID_HOME}/ndk" | tr '\n' ' ')"
-            fi
-            if [ -d "${ANDROID_HOME:-/none}/platforms" ]; then
-              echo "- Installed Platforms: $(ls "${ANDROID_HOME}/platforms" | tr '\n' ' ')"
-            fi
-            if [ -d "${ANDROID_HOME:-/none}/build-tools" ]; then
-              echo "- Installed Build-Tools: $(ls "${ANDROID_HOME}/build-tools" | tr '\n' ' ')"
-            fi
+            echo "### Alpha A1 APK & Native Library Report"
+            echo "- APK size: $(du -h "$APK" | cut -f1) ($(stat -c%s "$APK") bytes)"
+            echo "- Native libraries:"
+            echo '```'
+            ls -lh android/app/src/main/jniLibs/arm64-v8a/libmystify_android.so android/app/src/main/jniLibs/x86_64/libmystify_android.so
+            echo '```'
+            echo "- APK permissions (aapt2):"
+            echo '```'
+            echo "$PERMS"
+            echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Alpha A1 Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mystify-android-alpha-a1-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

@@ -13,3 +13,7 @@ mystify-proto = { path = "../mystify-proto" }
 mystify-core = { path = "../mystify-core" }
 mystify-audio = { path = "../mystify-audio" }
 mystify-player = { path = "../mystify-player" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"

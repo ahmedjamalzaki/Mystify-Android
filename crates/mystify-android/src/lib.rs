@@ -1,13 +1,15 @@
 //! Android native bridge crate for Mystify.
 //!
-//! Phase 0 provides a host-testable skeleton linking the shared Rust core crates
-//! (`mystify-proto`, `mystify-core`, `mystify-audio`, `mystify-player`).
-//! Alpha phases (A1–A3) add JNI hooks, Android Keystore session storage,
-//! `android-activity` / `rust-glass` startup, and media foreground service control.
+//! Alpha A1 adds JNI initialization (`ndk-context` for `cpal` AAudio), Android
+//! `filesDir`/`cacheDir` overrides, hardware-backed Android Keystore session
+//! encryption, and pure-Rust `rustls` TLS across the shared core crates.
+
+#[cfg(target_os = "android")]
+mod android_jni;
 
 pub const APP_NAME: &str = "Mystify";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const ANDROID_STAGE: &str = "phase-0";
+pub const ANDROID_STAGE: &str = "alpha-a1";
 
 /// Returns a short diagnostic string describing the linked Mystify core.
 pub fn bridge_summary() -> String {
@@ -25,7 +27,7 @@ mod tests {
     fn metadata_is_populated() {
         assert_eq!(APP_NAME, "Mystify");
         assert!(!APP_VERSION.is_empty());
-        assert_eq!(ANDROID_STAGE, "phase-0");
+        assert_eq!(ANDROID_STAGE, "alpha-a1");
         assert!(bridge_summary().contains(APP_VERSION));
     }
 
@@ -34,5 +36,13 @@ mod tests {
         assert!(mystify_proto::endpoints::SPCLIENT_BASE.starts_with("https://"));
         assert!(mystify_core::login::DEFAULT_SCOPES.contains("streaming"));
         assert!(mystify_player::EQ_BANDS > 0);
+    }
+
+    #[test]
+    fn rustls_http_client_builds_cleanly() {
+        let client = mystify_core::proxy::ProxySettings::default()
+            .client_builder()
+            .build();
+        assert!(client.is_ok());
     }
 }

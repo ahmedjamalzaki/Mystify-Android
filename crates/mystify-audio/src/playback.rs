@@ -22,6 +22,11 @@ pub fn protect_output(on: bool) {
     PROTECT_OUTPUT.store(on, Ordering::Relaxed);
 }
 
+/// Name of the active `cpal` audio backend host (e.g. `"AAudio"` on Android).
+pub fn audio_host_name() -> &'static str {
+    cpal::default_host().id().name()
+}
+
 
 /// On Windows cpal starts the output thread at normal priority unless its `realtime` feature is
 /// on. Register it with MMCSS so heavy CPU or disk load cannot starve the callback.

@@ -1,15 +1,26 @@
 package com.mystify.android
 
 import android.os.Bundle
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 
 /**
- * Phase 0 placeholder activity.
- * Alpha A2/A3 will migrate this entry point to GameActivity hosting rust-glass + wgpu
- * alongside Media3 foreground playback controls and Chrome Custom Tabs sign-in.
+ * Alpha A1 host activity verifying native Rust bridge initialization,
+ * Android Keystore encryption, rustls TLS, PlayPlay VM, and AAudio backend.
+ * Alpha A2/A3 replaces this screen with GameActivity running rust-glass + wgpu.
  */
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val ok = NativeBridge.initialize(applicationContext)
+        val view = TextView(this).apply {
+            text = buildString {
+                appendLine(NativeBridge.summary())
+                appendLine("init_ok=$ok")
+                appendLine(NativeBridge.selfTest())
+            }
+            setPadding(48, 96, 48, 48)
+        }
+        setContentView(view)
     }
 }
