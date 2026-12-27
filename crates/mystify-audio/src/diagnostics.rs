@@ -266,8 +266,8 @@ fn check_crossfade() -> bool {
     for n in 0..LEN {
         let a = (n as f64 * std::f64::consts::TAU * 180.0 / RATE as f64).sin() as f32 * 0.4;
         let b = (n as f64 * std::f64::consts::TAU * 440.0 / RATE as f64).sin() as f32 * 0.4;
-        blender.from = [a, a];
-        blender.to = [b, b];
+        blender.from.copy_from_slice(&[a, a]);
+        blender.to.copy_from_slice(&[b, b]);
         phrase.apply(&blend, n, LEN, &mut blender.from);
         let mut out = [0.0f32; 2];
         blender.mix(&blend, n, LEN, &mut out);
@@ -436,8 +436,8 @@ pub fn bench_dsp_10ms_callback_us(iterations: usize) -> u64 {
         let base_at = (iter * FRAMES) as u64;
         for f in 0..FRAMES {
             let x = ((base_at + f as u64) as f32 * 0.05).sin() * 0.4;
-            blender.from = [x, x];
-            blender.to = [x * 0.8, -x * 0.8];
+            blender.from.copy_from_slice(&[x, x]);
+            blender.to.copy_from_slice(&[x * 0.8, -x * 0.8]);
             let out = &mut buf[f * CH..(f + 1) * CH];
             blender.mix(&blend, (base_at + f as u64) % (RATE as u64 * 4), RATE as u64 * 4, out);
             rt.process_frame(out, 0.9);
