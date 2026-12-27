@@ -349,7 +349,7 @@ pub(crate) fn run_self_test() -> String {
     let player_b1_ok = (|| -> bool {
         use mystify_core::catalog::{ArtistRef, Track};
         use mystify_core::spclient::AudioQuality;
-        use mystify_player::{AbRepeat, AbRepeatAction, QueueModel, ShuffleMode};
+        use mystify_player::{AbRepeat, AbRepeatAction, QueueModel};
 
         if AudioQuality::Lossless.rank(22) != Some(0) || AudioQuality::VeryHigh.rank(22).is_some() {
             return false;
@@ -367,7 +367,6 @@ pub(crate) fn run_self_test() -> String {
             ..Default::default()
         };
         let mut q = QueueModel::new();
-        q.set_shuffle_mode(ShuffleMode::Balanced);
         q.set_context(
             "Probe".into(),
             "spotify:playlist:probe".into(),
@@ -375,7 +374,7 @@ pub(crate) fn run_self_test() -> String {
             0,
         );
         q.set_shuffle(true);
-        let shuffle_ok = q.shuffle_order.len() == 4;
+        let shuffle_ok = q.shuffle && q.upcoming(10).len() == 3 && q.next_track(true).is_some();
 
         let mut ab = AbRepeat::default();
         let ab_ok = ab.apply(AbRepeatAction::SetStart, 1000, 10_000)
