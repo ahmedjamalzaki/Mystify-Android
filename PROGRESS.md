@@ -11,7 +11,7 @@
 | Alpha (`v0.1.0-alpha`) | **A1** | تهيئة نواة Rust لأندرويد (`rustls`، `filesDir`/`cacheDir`، Android Keystore، صوت Oboe/AAudio) | ✅ مكتمل ومُتحقق (APK Built + CI Green) |
 | Alpha (`v0.1.0-alpha`) | **A2** | تكييف محرك الواجهة `vendor/rust-glass` لأندرويد (`GameActivity`، Lifecycle، Vulkan/GLES3، IME، Clipboard، Insets) | ✅ مكتمل ومُتحقق (Emulator + CI Green) |
 | Alpha (`v0.1.0-alpha`) | **A3** | دمج `crates/mystify` في APK مع تخطيط مدمج للهاتف، Chrome Custom Tabs، و `MediaSessionService` | ✅ مكتمل ومُتحقق (Full App on Emulator + `v0.1.0-alpha.1` + CI Green) |
-| Beta (`v0.2.0-beta`) | **B1** | اختبار وتفعيل منظومة الصوت الكاملة (FLAC 24-bit، EQ 6/12، Crossfade، Loudness، Shuffle، Undo، Sessions) | 🔄 قيد التنفيذ والتحقق |
+| Beta (`v0.2.0-beta`) | **B1** | اختبار وتفعيل منظومة الصوت الكاملة (FLAC 24-bit، EQ 6/12، Crossfade، Loudness، Shuffle، Undo، Sessions) | ✅ مكتمل ومُتحقق (Full Audio/DSP + Fuzz + Emulator + CI Green) |
 | Beta (`v0.2.0-beta`) | **B2** | الكلمات المتزامنة، الأوفلاين، الملفات المحلية (SAF)، الاستكشاف، التاريخ، Friends، DJ، Canvas | ⏳ قيد الانتظار |
 | Beta (`v0.2.0-beta`) | **B3** | Spotify Connect (`SMARTPHONE`)، الثيمات و CSS، الإضافات (`rquickjs`) وعزل Sandbox، اللغات | ⏳ قيد الانتظار |
 | Stable (`v1.0.0`) | **S1** | تحسين الأداء، إدارة الذاكرة/VRAM (`onTrimMemory`)، البطارية، واختبارات الإجهاد | ⏳ قيد الانتظار |
@@ -129,7 +129,72 @@
 - **آخر Commit تم اختباره على CI:** `4e9b2b619fc0f0e320d64e6ff8811a2ab28bb59d` (يليه commit توثيق `PROGRESS.md` ووسم `v0.1.0-alpha.1`).
 
 ### الخطوة التالية
-- **Beta — B1:** اختبار وتفعيل منظومة الصوت الكاملة على أندرويد (جودة صوت حتى FLAC 24-bit، معادل EQ 6/12 حزمة + Spectrum، Crossfade ذكي، موازنة الصوت Loudness Normalization، أنماط Shuffle، تكرار A-B، Undo، Sessions) مع اختبارات الأداء (`CPU`/`callback`) واختبارات أمان الملفات الصوتية المشوّهة (fuzz/safety).
+- **Beta — B1:** اختبار وتفعيل منظومة الصوت الكاملة على أندرويد (اكتملت أدناه ✅).
+
+---
+
+## سجل المرحلة: Beta — B1 (منظومة الصوت الكاملة، معالجة DSP، وأمان الملفات المشوّهة)
+
+- **Version:** `0.2.0-beta.1` (`versionCode = 5`)
+- **Tested Commit SHA:** `e50cea91b143065204ef8d5df6e767405a10b900`
+- **CI Run URL:** https://github.com/ahmedjamalzaki/Mystify-Android/actions/runs/52182888777 (النتيجة: **Success** — المدة الإجمالية `6m 57s` — **4/4 وظائف خضراء**)
+- **APK Artifact:** `mystify-android-beta-b1-debug-apk` (`56.8 MB` zip / `59,517,328 bytes` — `sha256:d38c02b93ee2d1a0039d9222c68f0ed1b5fae4ecf4c67af14fbbf517c49a81e0`)
+- **Screenshots Artifact:** `mystify-android-beta-b1-screenshots` (`190 KB` zip / `194,852 bytes` — `sha256:ff0de208aa6600d34099a432989684f1fa64d3eb76a2a8ce1ce07bd53c2c1ea9`)
+
+### ما تم تنفيذه في Beta — B1
+1. **تحصين مفكّكات الصوت ضد الانهيار وهجمات الذاكرة:**
+   - تحديث `crates/mystify-audio/src/flac.rs` بـ `catch_unwind` وحدود صارمة (`MAX_FLAC_CHANNELS = 8`, `MAX_FLAC_SAMPLE_RATE = 384_000`, `MAX_FLAC_BITS = 32`, `MAX_DECODED_SAMPLES = 64_000_000`) وفحص القيم غير المحدودة (`is_finite()`).
+   - تحديث `crates/mystify-audio/src/ogg.rs` بـ `catch_unwind` وحدود صارمة (`MAX_OGG_CHANNELS = 8`, `MAX_OGG_SAMPLE_RATE = 384_000`, `MAX_OGG_SAMPLES = 64_000_000`) وفحص القيم غير المحدودة.
+2. **إنشاء وحدة الفحص والمعايرة والأمان `crates/mystify-audio/src/diagnostics.rs`:**
+   - مولّد FLAC 24-bit ستيريو أصلي متوافق مع RFC 9639 (`CRC-8`/`CRC-16`) وفحص فكّ الترميز عبر `decode_flac` و `StreamDecoder::audio`.
+   - فحص `Ogg Vorbis` (`loud.ogg` مع ذروة فوق `1.0`)، و **EQ 12-band + 8 مؤثرات + SoftLimiter**، ومحلّل الطيف **Spectrum FFT**، و **Blender/Phrase Crossfade** بدون نقرات، ومقياس الجهارة **ITU-R BS.1770 Loudness**.
+   - مجموعة اختبارات **Fuzz** ضد الملفات المشوّهة وقنابل جداول MP4 (`stsz = 0xFFFF_FFFF`) وطفرات `NaN/Inf/1e30/1e-40` داخل DSP، ومعيار أداء **DSP 10ms Callback** (`480 frames @ 48 kHz stereo`).
+3. **تحصين صوت أندرويد واختبارات تكامل المشغّل:**
+   - تحديث `AudioFocusController.kt` لاستخدام `ContextCompat.registerReceiver(..., ContextCompat.RECEIVER_NOT_EXPORTED)` المتوافق مع Android 14+ (`targetSdk 35`) مع استخراج `AudioFocusPolicy` وإضافة `AudioFocusControllerTest.kt`.
+   - إصلاح `ducked_volume()` في `crates/mystify/src/media.rs` لحماية القيم غير المحدودة والصامتة (`<= 0.0`) بدون حد أدنى `0.05`.
+   - معالجة تحذير Rust deprecation في `crates/mystify/src/extensions/engine.rs:311` (`fetch_update` ← `try_update`).
+   - إضافة `crates/mystify-player/src/b1_tests.rs` لتغطية ترتيب جودة الصوت (`AudioQuality::Lossless` FLAC 24-bit)، وأنماط الخلط (`Balanced` / `Fresh` / ذاكرة كل قائمة)، والحفاظ الذكي على انتقالات الألبوم وتجاهل الحلقات الصوتية، وآلة حالة **A-B Repeat**، وحفظ/استعادة الجلسات و **Undo** والتعافي من JSON التالف.
+4. **الربط مع أندرويد وبوابات الأمان وإصلاحات CI أثناء المرحلة:**
+   - رفع `ANDROID_STAGE` إلى `"beta-b1"` ووسوم التتبع إلى `MYSTIFY_B1_*` ودمج فحوصات `audio_b1` + `player_b1` + كتابة جلسة ذرية مؤقتة في `android_jni::run_self_test()`.
+   - إضافة `tests/security/check_b1.{sh,ps1}` (اجتياز **42/42** محلياً وعلى CI) و `tests/android/emulator_smoke_b1.sh`.
+   - `c043ac3` → `42dcb17`: تحديث `blender.from`/`blender.to` إلى `copy_from_slice` (بدون أي تخصيص ذاكرة).
+   - `42dcb17` → `e50cea9`: استخدام الواجهة العامة لـ `QueueModel` داخل فحص `android_jni.rs`.
+
+### نتائج الاختبارات والأداء والأمان (Beta — B1 / `v0.2.0-beta.1`)
+- **الاختبارات الوظيفية وأداء المضيف (`Functional Tests & Performance Baseline` — `5m 0s`):** ✅ نجحت بالكامل:
+  - نواة Mystify + `mystify-audio` (`diagnostics.rs` + `fuzz`) + `mystify-player` (`b1_tests.rs`) + `mystify-android`: ✅ (`CORE_TESTS_SECONDS=153s`)
+  - `rust-glass --lib`: ✅ (`RUST_GLASS_TESTS_SECONDS=4s`)
+  - `mystify --lib` + `mystify --bin Mystify`: ✅ (`MYSTIFY_TESTS_SECONDS=42s`)
+  - `PlayPlay --release`: **`38s`** | `Keystore AEAD (100 roundtrips)`: **`0ms`**
+  - **معيار DSP 10ms Callback (12-band EQ + Reverb + Spectrum + Limiter + Blender):** **`dsp_10ms_callback_avg_us=143`** (**`1.43%` CPU** من ميزانية `10,000 µs`؛ وفي Run #19 سجل **`79 µs / 0.79%`**)
+- **التصريف العابر والـ APK (`Android Cross-Compile (.so) & Debug APK` — `5m 6s`):** ✅ نجح:
+  - `NDK_BUILD_SECONDS`: **`154s`** | `GRADLE_BUILD_SECONDS`: **`82s`** (`Gradle 8.11.1`, `testDebugUnitTest assembleDebug` شاملة `AudioFocusControllerTest`)
+  - ELF `NEEDED` (`arm64-v8a`): `[libdl.so, libandroid.so, libaaudio.so, liblog.so, libm.so, libc.so]` (نظيف بدون `libc++_shared.so`)
+  - حجم `libmystify_android.so`: **`50M`** (`arm64-v8a`) و **`51M`** (`x86_64`)
+  - حجم APK المزدوج (`app-debug.apk`): **`104M`** (`108,582,513 bytes`)
+- **اختبار المحاكي الحقيقي (`Android Emulator Smoke & Lifecycle Test` — `1m 37s`, API 34 x86_64 SwiftShader):** ✅ نجح بالكامل:
+  - **الإقلاع البارد (`am start -W`):** `TotalTime: 1955 ms` (`WaitTime: 1978 ms`)
+  - **أول إطار GPU + فحص الصوت الكامل على الجهاز (`MYSTIFY_B1_FRAME`):**
+    `frame=1 backend=SwiftShader Device (Subzero), Cpu, Vulkan, driver SwiftShader driver self_test={"ok":true,"stage":"beta-b1","storage_ok":true,"keystore_ok":true,"tls_ok":true,"playplay_ok":true,"audio_host":"AAudio","audio_b1_ok":true,"flac24_ok":true,"ogg_ok":true,"eq12_ok":true,"spectrum_ok":true,"crossfade_ok":true,"loudness_ok":true,"fuzz_ok":true,"player_b1_ok":true,"dsp_10ms_us":118}`
+  - **معيار DSP 10ms على المحاكي (`x86_64`):** **`118 us`** (من ميزانية `10,000 us` — **1.18% CPU**)
+  - **توقيت الإطار الثاني (`MYSTIFY_B1_PERF`):** `frame=2 ui_ms=5.37 encode_ms=4.24`
+  - **اختبار اللمس واللقطات:** النقر عند `(160, 243)` على `320x640` — `mystify_b1_launch.png` (`132,667 bytes`) ← `mystify_b1_after_tap.png` (`63,458 bytes`)
+  - **دورة الحياة (`Suspend → Resume`):** `MYSTIFY_B1_SUSPENDED` → `LaunchState: HOT` (`TotalTime: 29 ms`, `WaitTime: 30 ms`) → `MYSTIFY_B1_RESUMED_FRAME frame=62 ui_ms=48.92 encode_ms=125.07`
+  - **الذاكرة (`dumpsys meminfo`, PID `1909`):** **`TOTAL PSS: 77.9 MB` (`77,944 KB`)** | `TOTAL RSS: 183.2 MB` (`183,188 KB`) | `Native Heap: 20.7 MB` (`20,732 KB`) | `SWAP: 0 KB`
+  - **الاستقرار والأمان أثناء التشغيل:** **0 انهيارات، 0 ANR، 0 تسريب توكنات في `logcat`** ✅
+- **نتائج الأمان (`Security Gate & Dependency Audit` — `14s`):** ✅ اجتياز بوابة الأمان (**0 ثغرات High/Critical**):
+  - `check_b1.ps1` محلياً: **42/42 ✅** | `check_b1.sh` على CI: ✅
+  - `cargo tree`: **`0 openssl-sys / 0 native-tls`** ✅
+  - `gitleaks 8.24.2`: **0 أسرار مسرّبة** ✅
+  - `cargo-audit` (519 حزمة / 1695 نشرة): **0 ثغرات High/Critical** — سُجّلت **ثغرة متوسطة جديدة خاصة بلينكس فقط** (لا تدخل بناء أندرويد): `zbus 5.19.0` (`RUSTSEC-2026-0724`, تاريخ `2026-12-26`, الخطورة `5.5 medium`, الحل `>=6.9.0` — للمتابعة في S2 أو B2) + **4 تحذيرات `unmaintained` مسموحة سابقاً** (`ttf-parser 0.25.1`, `zbus_names 4.3.5`, `zvariant 5.15.1`, `zvariant_derive 5.15.1`).
+  - صلاحيات APK (`aapt2`): الصلاحيات الأربع الأساسية فقط + `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` ✅
+
+### أين توقفنا بالضبط
+- اكتملت المرحلة **Beta — B1 (`0.2.0-beta.1`)** بالكامل بنسبة **100% GREEN** على GitHub Actions CI وعلى محاكي **Android 14**، مع تأكيد حي بأن كامل مسار الصوت (`FLAC 24-bit`, `Ogg Vorbis`, `12-band EQ + 8 effects`, `Spectrum FFT`, `Crossfade`, `Loudness BS.1770`, `Fuzz safety`, `AAudio`, `AudioFocus RECEIVER_NOT_EXPORTED`, `A-B Repeat`, `Shuffle`, `Sessions/Undo`) يعمل بأمان وبكفاءة **`118 µs`** لكل callback `10ms`.
+- **آخر Commit تم اختباره على CI:** `e50cea91b143065204ef8d5df6e767405a10b900` (يليه commit توثيق `PROGRESS.md`).
+
+### الخطوة التالية
+- **Beta — B2:** اختبار وتفعيل الكلمات المتزامنة والرومنة (`lyrics` + `romanization`)، والتنزيلات الأوفلاين (مع وضع الطيران)، ومنتقي الملفات المحلية عبر **Android SAF**، والاستكشاف السريع (`Quick Discover`)، وإحصائيات الاستماع، ونشاط الأصدقاء (`Friend Activity`)، و **DJ**، و **H.264 Canvas** مع اختبارات الأداء والأمان (بما فيها حماية path traversal).
 
 ---
 
