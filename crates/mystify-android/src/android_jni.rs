@@ -343,10 +343,73 @@ pub(crate) fn run_self_test() -> String {
     .unwrap_or(false);
 
     let audio_host = mystify_audio::playback::audio_host_name();
-    let ok = storage_ok && keystore_ok && tls_ok && playplay_ok;
+    let audio_b1 = mystify_audio::diagnostics::run_b1_self_test();
+    let audio_b1_ok = audio_b1.all_ok();
+
+    let player_b1_ok = (|| -> bool {
+        use mystify_core::catalog::{ArtistRef, Track};
+        use mystify_core::spclient::AudioQuality;
+        use mystify_player::{AbRepeat, AbRepeatAction, QueueModel, ShuffleMode};
+
+        if AudioQuality::Lossless.rank(22) != Some(0) || AudioQuality::VeryHigh.rank(22).is_some() {
+            return false;
+        }
+        let mk = |id: &str, artist: &str| Track {
+            uri: format!("spotify:track:{id}"),
+            title: id.into(),
+            artists: vec![ArtistRef {
+                uri: format!("spotify:artist:{artist}"),
+                name: artist.into(),
+            }],
+            artist_names: artist.into(),
+            duration_ms: 180_000,
+            playable: true,
+            ..Default::default()
+        };
+        let mut q = QueueModel::new();
+        q.set_shuffle_mode(ShuffleMode::Balanced);
+        q.set_context(
+            "Probe".into(),
+            "spotify:playlist:probe".into(),
+            vec![mk("1", "a"), mk("2", "a"), mk("3", "b"), mk("4", "b")],
+            0,
+        );
+        q.set_shuffle(true);
+        let shuffle_ok = q.shuffle_order.len() == 4;
+
+        let mut ab = AbRepeat::default();
+        let ab_ok = ab.apply(AbRepeatAction::SetStart, 1000, 10_000)
+            && ab.apply(AbRepeatAction::SetEnd, 4000, 10_000)
+            && ab.loop_target(4000, 10_000, true, false) == Some(1000);
+
+        let probe_path = data_dir.join("b1_session_probe.json");
+        let tmp_path = data_dir.join("b1_session_probe.json.tmp");
+        let session_io_ok = (|| -> std::io::Result<bool> {
+            std::fs::create_dir_all(&data_dir)?;
+            let payload = br#"{"stage":"beta-b1","ok":true}"#;
+            std::fs::write(&tmp_path, payload)?;
+            std::fs::rename(&tmp_path, &probe_path)?;
+            let read_back = std::fs::read(&probe_path)?;
+            let _ = std::fs::remove_file(&probe_path);
+            Ok(read_back == payload)
+        })()
+        .unwrap_or(false);
+
+        shuffle_ok && ab_ok && session_io_ok
+    })();
+
+    let ok = storage_ok && keystore_ok && tls_ok && playplay_ok && audio_b1_ok && player_b1_ok;
     format!(
-        r#"{{"ok":{ok},"stage":"{}","storage_ok":{storage_ok},"keystore_ok":{keystore_ok},"tls_ok":{tls_ok},"playplay_ok":{playplay_ok},"audio_host":"{audio_host}"}}"#,
-        crate::ANDROID_STAGE
+        r#"{{"ok":{ok},"stage":"{}","storage_ok":{storage_ok},"keystore_ok":{keystore_ok},"tls_ok":{tls_ok},"playplay_ok":{playplay_ok},"audio_host":"{audio_host}","audio_b1_ok":{audio_b1_ok},"flac24_ok":{},"ogg_ok":{},"eq12_ok":{},"spectrum_ok":{},"crossfade_ok":{},"loudness_ok":{},"fuzz_ok":{},"player_b1_ok":{player_b1_ok},"dsp_10ms_us":{}}}"#,
+        crate::ANDROID_STAGE,
+        audio_b1.flac24_ok,
+        audio_b1.ogg_ok,
+        audio_b1.eq_12band_ok,
+        audio_b1.spectrum_ok,
+        audio_b1.crossfade_ok,
+        audio_b1.loudness_ok,
+        audio_b1.fuzz_ok,
+        audio_b1.dsp_10ms_callback_us,
     )
 }
 

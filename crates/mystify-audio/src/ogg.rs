@@ -1,4 +1,9 @@
 use std::io::Cursor;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+const MAX_OGG_CHANNELS: u16 = 8;
+const MAX_OGG_SAMPLE_RATE: u32 = 384_000;
+const MAX_OGG_SAMPLES: usize = 64_000_000;
 
 #[derive(Debug, Clone)]
 pub struct DecodedAudio {
@@ -121,6 +126,11 @@ pub fn vorbis_info(data: &[u8]) -> Result<(u32, u16), String> {
 }
 
 pub fn decode_ogg_vorbis(data: &[u8]) -> Result<DecodedAudio, String> {
+    catch_unwind(AssertUnwindSafe(|| decode_ogg_vorbis_inner(data)))
+        .unwrap_or_else(|_| Err("damaged Ogg Vorbis stream".into()))
+}
+
+fn decode_ogg_vorbis_inner(data: &[u8]) -> Result<DecodedAudio, String> {
     let (start, end) = ogg_stream_bounds(data)?;
     let mut reader = lewton::inside_ogg::OggStreamReader::new(Cursor::new(&data[start..end]))
         .map_err(|e| match e {
@@ -130,12 +140,24 @@ pub fn decode_ogg_vorbis(data: &[u8]) -> Result<DecodedAudio, String> {
         })?;
     let sample_rate = reader.ident_hdr.audio_sample_rate;
     let channels = reader.ident_hdr.audio_channels as u16;
+    if channels == 0 || channels > MAX_OGG_CHANNELS {
+        return Err("invalid Vorbis channel count".into());
+    }
+    if sample_rate == 0 || sample_rate > MAX_OGG_SAMPLE_RATE {
+        return Err("invalid Vorbis sample rate".into());
+    }
     let mut samples = Vec::new();
     let mut packets = 0usize;
     loop {
         match reader.read_dec_packet_itl() {
             Ok(Some(packet)) => {
-                samples.extend(packet.into_iter().map(|s| s as f32 / 32768.0));
+                if samples.len().saturating_add(packet.len()) > MAX_OGG_SAMPLES {
+                    return Err("Ogg Vorbis stream exceeds maximum decoded sample limit".into());
+                }
+                samples.extend(packet.into_iter().map(|s| {
+                    let f = s as f32 / 32768.0;
+                    if f.is_finite() { f } else { 0.0 }
+                }));
                 packets += 1;
             }
             Ok(None) => break,

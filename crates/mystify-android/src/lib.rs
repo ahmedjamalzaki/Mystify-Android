@@ -1,9 +1,9 @@
-//! Android native bridge crate for Mystify (`v0.1.0-alpha.1`).
+//! Android native bridge crate for Mystify (`v0.2.0-beta.1`).
 //!
-//! Alpha A3 launches the full `crates/mystify` application natively on Android
-//! `GameActivity` with mobile-responsive Liquid Glass & Flat layouts, Chrome
-//! Custom Tabs OAuth sign-in, `MystifyMediaService` foreground playback controls,
-//! hardware-backed Keystore encryption, `rustls` TLS, and `cpal`/AAudio.
+//! Beta B1 hardens and verifies the complete audio/DSP/playback stack on
+//! Android (`FLAC 24-bit`, `Ogg Vorbis`, 12-band EQ + 8 effects + Spectrum FFT,
+//! Smart Crossfade/Blender, Loudness BS.1770, Shuffle styles, A-B Repeat,
+//! Sessions/Undo, hardened `AudioFocusController`, and malformed-audio safety).
 
 #[cfg(target_os = "android")]
 mod android_jni;
@@ -12,7 +12,7 @@ mod android_ui;
 
 pub const APP_NAME: &str = "Mystify";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const ANDROID_STAGE: &str = "alpha-a3";
+pub const ANDROID_STAGE: &str = "beta-b1";
 
 /// Returns a short diagnostic string describing the linked Mystify core.
 pub fn bridge_summary() -> String {
@@ -30,7 +30,7 @@ mod tests {
     fn metadata_is_populated() {
         assert_eq!(APP_NAME, "Mystify");
         assert!(!APP_VERSION.is_empty());
-        assert_eq!(ANDROID_STAGE, "alpha-a3");
+        assert_eq!(ANDROID_STAGE, "beta-b1");
         assert!(bridge_summary().contains(APP_VERSION));
     }
 
@@ -54,5 +54,11 @@ mod tests {
     fn rust_glass_android_context_defaults() {
         let ctx = rust_glass::Context::new();
         assert_eq!(ctx.safe_insets, [0.0; 4]);
+    }
+
+    #[test]
+    fn audio_b1_diagnostics_pass() {
+        let report = mystify_audio::diagnostics::run_b1_self_test();
+        assert!(report.all_ok(), "audio B1 self-test failed: {report:?}");
     }
 }

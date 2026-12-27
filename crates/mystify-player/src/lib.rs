@@ -3,6 +3,8 @@
 //! read immutable snapshots.
 
 mod ab_repeat;
+#[cfg(test)]
+mod b1_tests;
 mod engine;
 mod listening;
 mod loader;

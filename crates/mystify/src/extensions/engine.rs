@@ -308,7 +308,7 @@ impl Handle {
     }
     /// One of its calls was taken care of.
     pub fn handled(&self) {
-        let _ = self.waiting.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1));
+        let _ = self.waiting.try_update(Relaxed, Relaxed, |n| n.checked_sub(1));
     }
 }
 impl Drop for Handle {

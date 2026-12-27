@@ -1,5 +1,6 @@
 //! Ogg Vorbis decoding and audio playback for the Rust Spotify engine.
 
+pub mod diagnostics;
 pub mod eq;
 pub mod flac;
 pub mod growing;

@@ -1291,7 +1291,11 @@ pub mod android_media {
     }
 
     pub(super) fn ducked_volume(current: f32) -> f32 {
-        (current * 0.25).clamp(0.05, 1.0)
+        if !current.is_finite() || current <= 0.0 {
+            0.0
+        } else {
+            (current * 0.25).min(current).clamp(0.0, 1.0)
+        }
     }
 
     pub fn dispatch_command(cmd: AndroidMediaCommand) -> bool {
@@ -1481,8 +1485,11 @@ pub mod android_media {
         #[test]
         fn duck_volume_clamps_safely() {
             assert!((ducked_volume(0.8) - 0.2).abs() < 1e-6);
-            assert!((ducked_volume(0.05) - 0.05).abs() < 1e-6);
             assert!((ducked_volume(1.0) - 0.25).abs() < 1e-6);
+            assert_eq!(ducked_volume(0.0), 0.0);
+            assert_eq!(ducked_volume(-0.5), 0.0);
+            assert_eq!(ducked_volume(f32::NAN), 0.0);
+            assert!(ducked_volume(0.02) <= 0.02 && ducked_volume(0.02) > 0.0);
         }
     }
 }

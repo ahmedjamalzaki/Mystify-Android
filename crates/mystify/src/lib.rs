@@ -697,7 +697,7 @@ impl App for Mystify {
         {
             self.a3_suspended = true;
             self.a3_logged_resumed = false;
-            android_log("MYSTIFY_A3_SUSPENDED");
+            android_log("MYSTIFY_B1_SUSPENDED");
         }
     }
     fn woken(&mut self, ctx: &mut Context) {
@@ -737,7 +737,7 @@ impl App for Mystify {
         }
         #[cfg(target_os = "android")]
         android_log(&format!(
-            "MYSTIFY_A3_READY backend={} self_test={}",
+            "MYSTIFY_B1_READY backend={} self_test={}",
             ctx.graphics,
             ANDROID_SELF_TEST.get().map_or("{}", String::as_str)
         ));
@@ -889,7 +889,7 @@ impl App for Mystify {
                 self.a3_logged_first = true;
                 ctx.request_repaint();
                 android_log(&format!(
-                    "MYSTIFY_A3_FRAME frame={} ui_ms={:.2} encode_ms={:.2} backend={} self_test={}",
+                    "MYSTIFY_B1_FRAME frame={} ui_ms={:.2} encode_ms={:.2} backend={} self_test={}",
                     self.a3_frames,
                     info.last.ui_ms,
                     info.last.encode_ms,
@@ -898,14 +898,14 @@ impl App for Mystify {
                 ));
             } else if self.a3_frames == 2 {
                 android_log(&format!(
-                    "MYSTIFY_A3_PERF frame={} ui_ms={:.2} encode_ms={:.2} interval_ms={:.2}",
+                    "MYSTIFY_B1_PERF frame={} ui_ms={:.2} encode_ms={:.2} interval_ms={:.2}",
                     self.a3_frames, info.last.ui_ms, info.last.encode_ms, info.last.interval_ms
                 ));
             } else if self.a3_suspended && !self.a3_logged_resumed {
                 self.a3_suspended = false;
                 self.a3_logged_resumed = true;
                 android_log(&format!(
-                    "MYSTIFY_A3_RESUMED_FRAME frame={} ui_ms={:.2} encode_ms={:.2}",
+                    "MYSTIFY_B1_RESUMED_FRAME frame={} ui_ms={:.2} encode_ms={:.2}",
                     self.a3_frames, info.last.ui_ms, info.last.encode_ms
                 ));
             }
