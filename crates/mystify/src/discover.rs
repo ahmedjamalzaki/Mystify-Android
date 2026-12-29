@@ -336,15 +336,24 @@ impl Desk {
             (tr("Play in full"), Icon::Play, false, Desk::play_clip_in_full),
             (tr("Like"), Icon::Heart, true, |d, ctx| d.next_clip(ctx, true)),
         ];
-        let widths = buttons.map(|(label, ..)| ui.ctx.measure(label, 14., Weight::Semibold).x + 58.);
+        let pad = if w < 360. { 38. } else { 58. };
+        let gap = if w < 360. { 6. } else { 10. };
+        let mut widths = buttons.map(|(label, ..)| ui.ctx.measure(label, 14., Weight::Semibold).x + pad);
+        let needed = widths.iter().sum::<f32>() + gap * 2.;
+        if needed > w && needed > 0. {
+            let scale = ((w - gap * 2.).max(120.) / widths.iter().sum::<f32>()).min(1.);
+            for wide in &mut widths {
+                *wide *= scale;
+            }
+        }
         let line = row(ui, 40.);
-        let mut x = (w - widths.iter().sum::<f32>() - 20.) / 2.;
+        let mut x = (w - widths.iter().sum::<f32>() - gap * 2.) / 2.;
         let mut act = None;
         for ((label, i, primary, does), wide) in buttons.into_iter().zip(widths) {
             if pill(ui, ("clip", label), sub(line, x, 0., wide, 40.), label, Some(i), primary) {
                 act = Some(does)
             }
-            x += wide + 10.;
+            x += wide + gap;
         }
         ui.space(12.);
         let line = row(ui, 22.);
@@ -400,6 +409,23 @@ impl Desk {
 }
 
 type Act = fn(&mut Desk, &mut Context);
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn b2_self_test() -> bool {
+    let long = Track {
+        uri: "spotify:track:probe".into(),
+        duration_ms: 200_000,
+        playable: true,
+        ..Default::default()
+    };
+    let short = Track {
+        uri: "spotify:track:short".into(),
+        duration_ms: 15_000,
+        playable: true,
+        ..Default::default()
+    };
+    clip_start(&long) == 90_000 && clip_start(&short) == 0 && Seed::song(&long).track == long.uri
+}
 
 #[cfg(test)]
 mod tests {

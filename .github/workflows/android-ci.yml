@@ -61,18 +61,22 @@ jobs:
           END=$(date +%s)
           echo "MYSTIFY_TESTS_SECONDS=$((END - START))" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Performance baseline — PlayPlay, Keystore & DSP callback release benchmark
+      - name: Performance baseline — PlayPlay, Keystore, DSP, Readings & H.264 Canvas release benchmark
         run: |
           START=$(date +%s)
           cargo test --release -p mystify-core playplay -- --nocapture
           END=$(date +%s)
           KS_OUT=$(cargo test --release -p mystify-core perf_100_roundtrips_under_budget -- --nocapture | grep 'keystore_100_roundtrips_ms=' || true)
+          READINGS_OUT=$(cargo test --release -p mystify-core perf_readings_offline_under_budget -- --nocapture | grep 'readings_4lines_avg_us=' || true)
           DSP_OUT=$(cargo test --release -p mystify-audio perf_dsp_10ms_callback_under_budget -- --nocapture | grep 'dsp_10ms_callback_avg_us=' || true)
+          CANVAS_OUT=$(cargo test --release -p mystify --lib perf_canvas_h264_decode_under_budget -- --nocapture | grep 'canvas_h264_decode_ms=' || true)
           {
-            echo "### Beta B1 Performance Metrics (Host)"
+            echo "### Beta B2 Performance Metrics (Host)"
             echo "- PlayPlay release test elapsed: $((END - START))s"
             echo "- Keystore AEAD micro-benchmark: ${KS_OUT:-n/a}"
             echo "- DSP 10ms callback micro-benchmark (12-band EQ + Reverb + Spectrum + Limiter + Blender): ${DSP_OUT:-n/a}"
+            echo "- Offline Readings (JP/KR/CH) 4-line micro-benchmark: ${READINGS_OUT:-n/a}"
+            echo "- H.264 Canvas decode (288x512 NV12) micro-benchmark: ${CANVAS_OUT:-n/a}"
             echo "- Bundled assets footprint:"
             echo '```'
             du -sh \
@@ -90,15 +94,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Run Phase 0 + A1 + A2 + A3 + B1 security gate script
-        run: bash tests/security/check_b1.sh
+      - name: Run Phase 0 + A1-A3 + B1 + B2 security gate script
+        run: bash tests/security/check_b2.sh
 
       - name: Install cargo-audit
         uses: taiki-e/install-action@cargo-audit
 
       - name: Run cargo audit (report baseline CVEs)
         run: |
-          echo "### Cargo Audit Report (Beta B1)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Cargo Audit Report (Beta B2)" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           if cargo audit 2>&1 | tee audit-report.txt | tee -a "$GITHUB_STEP_SUMMARY"; then
             echo "cargo-audit: clean"
@@ -111,14 +115,14 @@ jobs:
             exit 1
           fi
 
-      - name: Secret scan on Phase 0 + A1-A3 + B1 files (gitleaks CLI)
+      - name: Secret scan on Phase 0 + A1-A3 + B1 + B2 files (gitleaks CLI)
         run: |
           GITLEAKS_VER="8.24.2"
           curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" -o gitleaks.tar.gz
           tar -xzf gitleaks.tar.gz gitleaks
           chmod +x gitleaks
           mkdir -p /tmp/gitleaks-scan
-          for p in android crates/mystify-android crates/mystify-core/src/login/keystore.rs vendor/rust-glass/src/android_hooks.rs crates/mystify/src/media.rs crates/mystify-audio/src/diagnostics.rs crates/mystify-audio/src/flac.rs crates/mystify-audio/src/ogg.rs .github tests docs PROGRESS.md .gitignore Cargo.toml; do
+          for p in android crates/mystify-android crates/mystify-core/src/login/keystore.rs crates/mystify-core/src/canvas.rs crates/mystify-core/src/dj.rs crates/mystify-core/src/friends.rs vendor/rust-glass/src/android_hooks.rs crates/mystify/src/media.rs crates/mystify/src/native.rs crates/mystify/src/canvas_codec.rs crates/mystify/src/offline.rs crates/mystify-audio/src/diagnostics.rs crates/mystify-audio/src/flac.rs crates/mystify-audio/src/ogg.rs .github tests docs PROGRESS.md .gitignore Cargo.toml; do
             cp -r "$p" /tmp/gitleaks-scan/
           done
           ./gitleaks detect --source /tmp/gitleaks-scan --no-git --no-banner --redact --verbose --exit-code 1
@@ -209,7 +213,7 @@ jobs:
           AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
           PERMS=$("$AAPT2" dump permissions "$APK")
           {
-            echo "### Beta B1 (v0.2.0-beta.1) APK & Native Library Report"
+            echo "### Beta B2 (v0.2.0-beta.2) APK & Native Library Report"
             echo "- APK size: $(du -h "$APK" | cut -f1) ($(stat -c%s "$APK") bytes)"
             echo "- Native libraries:"
             echo '```'
@@ -221,10 +225,10 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Beta B1 (v0.2.0-beta.1) Debug APK artifact
+      - name: Upload Beta B2 (v0.2.0-beta.2) Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mystify-android-beta-b1-debug-apk
+          name: mystify-android-beta-b2-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
@@ -236,10 +240,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Download Beta B1 Debug APK
+      - name: Download Beta B2 Debug APK
         uses: actions/download-artifact@v4
         with:
-          name: mystify-android-beta-b1-debug-apk
+          name: mystify-android-beta-b2-debug-apk
           path: apk
 
       - name: Enable KVM group permissions
@@ -248,7 +252,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run Full Mystify App Beta B1 Emulator Test (Audio/DSP, Frame, Tap, Back, Suspend/Resume, RAM & Security)
+      - name: Run Full Mystify App Beta B2 Emulator Test (Lyrics/Readings, Offline Airplane Mode, SAF, Discover, Stats, Friends, DJ, H.264 Canvas)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -256,14 +260,14 @@ jobs:
           target: default
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: bash tests/android/emulator_smoke_b1.sh
+          script: bash tests/android/emulator_smoke_b2.sh
 
-      - name: Upload Beta B1 Emulator Screenshots
+      - name: Upload Beta B2 Emulator Screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mystify-android-beta-b1-screenshots
+          name: mystify-android-beta-b2-screenshots
           path: |
-            mystify_b1_launch.png
-            mystify_b1_after_tap.png
+            mystify_b2_launch.png
+            mystify_b2_after_tap.png
           if-no-files-found: ignore

@@ -165,7 +165,7 @@ fn parse_track(data: &[u8], start: usize, end: usize) -> Option<VideoTrack> {
     }
 
     let stts = child(data, stbl.payload, stbl.end, b"stts")?;
-    let stts_count = read_u32(data, stts.payload + 4)? as usize;
+    let stts_count = entries(data, stts, 8)?;
     let mut dts = Vec::with_capacity(sample_count);
     let mut cur = 0i64;
     let mut at = stts.payload.checked_add(8)?;
@@ -188,7 +188,7 @@ fn parse_track(data: &[u8], start: usize, end: usize) -> Option<VideoTrack> {
     let mut offsets = vec![0i64; sample_count];
     if let Some(ctts) = child(data, stbl.payload, stbl.end, b"ctts") {
         let version = *data.get(ctts.payload)?;
-        let total = read_u32(data, ctts.payload + 4)? as usize;
+        let total = entries(data, ctts, 8)?;
         let mut at = ctts.payload.checked_add(8)?;
         let mut i = 0usize;
         for _ in 0..total {
@@ -369,6 +369,50 @@ fn push_frame(
 }
 
 pub fn decode(mp4: &[u8], vw: usize, vh: usize, fps: f64) -> Option<Vec<Arc<Vec<u8>>>> {
+    if !(2..=1920).contains(&vw) || !(2..=1920).contains(&vh) || vw % 2 != 0 || vh % 2 != 0 || !fps.is_finite() || fps <= 0.0 || fps > 120.0 {
+        return None;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode_inner(mp4, vw, vh, fps)))
+        .ok()
+        .flatten()
+}
+
+/// Runs an offline H.264 Canvas decode + malformed/table-bomb self-test on the bundled 4.3 KB fixture.
+pub fn self_test_canvas() -> (bool, u64) {
+    let mp4 = include_bytes!("../tests/fixtures/canvas_tiny.mp4");
+    let start = std::time::Instant::now();
+    let decoded_ok = decode(mp4, 288, 512, 20.0).is_some_and(|frames| {
+        (12..=20).contains(&frames.len())
+            && frames[0].len() == 288 * 512 * 3 / 2
+            && frames.iter().any(|f| f != &frames[0])
+    });
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+
+    let rejects_bad = decode(&[], 288, 512, 20.0).is_none()
+        && decode(b"not an mp4", 288, 512, 20.0).is_none()
+        && decode(mp4, 0, 512, 20.0).is_none()
+        && decode(mp4, 4096, 4096, 20.0).is_none();
+
+    let mut short = mp4.to_vec();
+    short.truncate(200);
+    let rejects_short = decode(&short, 288, 512, 20.0).is_none();
+
+    let rejects_bombs = [b"stsc", b"stco", b"stts"].into_iter().all(|tag| {
+        let mut bomb = mp4.to_vec();
+        let Some(at) = bomb.windows(4).position(|w| w == tag) else {
+            return false;
+        };
+        if at + 12 > bomb.len() {
+            return false;
+        }
+        bomb[at + 8..at + 12].copy_from_slice(&u32::MAX.to_be_bytes());
+        decode(&bomb, 288, 512, 20.0).is_none()
+    });
+
+    (decoded_ok && rejects_bad && rejects_short && rejects_bombs, elapsed_ms)
+}
+
+fn decode_inner(mp4: &[u8], vw: usize, vh: usize, fps: f64) -> Option<Vec<Arc<Vec<u8>>>> {
     let track = video_track(mp4)?;
     let config = parse_avcc_config(&track.avcc).ok()?;
     let mut frames: Vec<Arc<Vec<u8>>> = Vec::new();
@@ -465,11 +509,19 @@ mod tests {
     #[test]
     fn rejects_tables_longer_than_their_box() {
         let good = include_bytes!("../tests/fixtures/canvas_tiny.mp4");
-        for tag in [b"stsc", b"stco"] {
+        for tag in [b"stsc", b"stco", b"stts"] {
             let mut mp4 = good.to_vec();
             let at = mp4.windows(4).position(|w| w == tag).expect("table in the fixture");
             mp4[at + 8..at + 12].copy_from_slice(&u32::MAX.to_be_bytes());
             assert!(video_track(&mp4).is_none());
         }
+    }
+
+    #[test]
+    fn perf_canvas_h264_decode_under_budget() {
+        let (ok, ms) = self_test_canvas();
+        println!("canvas_h264_decode_ms={ms}");
+        assert!(ok, "canvas self-test failed");
+        assert!(ms < 10_000, "canvas decode took too long: {ms}ms");
     }
 }

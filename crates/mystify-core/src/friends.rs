@@ -100,10 +100,17 @@ fn playlist_name_cache() -> &'static Mutex<HashMap<String, String>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn normalize_image_url(raw: &str) -> String {
+pub fn normalize_image_url(raw: &str) -> String {
     let trimmed = raw.trim();
+    if trimmed.chars().any(|c| c.is_control() || c == '\\') {
+        return String::new();
+    }
     if let Some(id) = trimmed.strip_prefix("spotify:image:") {
-        format!("https://i.scdn.co/image/{id}")
+        if id.bytes().all(|b| b.is_ascii_alphanumeric()) && !id.is_empty() {
+            format!("https://i.scdn.co/image/{id}")
+        } else {
+            String::new()
+        }
     } else if trimmed.starts_with("https://") {
         trimmed.to_owned()
     } else {
@@ -830,5 +837,15 @@ mod tests {
         assert_eq!(format_activity_age(now - 45 * 60_000, now), "45 min");
         assert_eq!(format_activity_age(now - 3 * 3_600_000, now), "3 hr");
         assert_eq!(format_activity_age(now - 2 * 86_400_000, now), "2 d");
+    }
+
+    #[test]
+    fn image_urls_reject_unsafe_schemes_and_traversal() {
+        assert_eq!(normalize_image_url("https://i.scdn.co/image/abc"), "https://i.scdn.co/image/abc");
+        assert_eq!(normalize_image_url("spotify:image:ab12"), "https://i.scdn.co/image/ab12");
+        assert_eq!(normalize_image_url("spotify:image:../bad"), "");
+        assert_eq!(normalize_image_url("http://i.scdn.co/image/abc"), "");
+        assert_eq!(normalize_image_url("javascript:alert(1)"), "");
+        assert_eq!(normalize_image_url("file:///etc/passwd"), "");
     }
 }

@@ -125,4 +125,22 @@ mod tests {
             assert!(r[0].ruby.iter().all(|r| line.get(r.start..r.end).is_some() && !r.text.is_empty()), "{line}")
         }
     }
+
+    #[test]
+    fn perf_readings_offline_under_budget() {
+        let jp = vec!["春が来た　山に来た".to_owned(), "東京の大きい空を見上げて".to_owned()];
+        let kr = vec!["한국어 사랑해".to_owned()];
+        let zh = vec!["春天来了，我们走吧".to_owned()];
+        let _ = (read(&jp), read(&kr), read(&zh)); // warm dictionaries
+        let start = std::time::Instant::now();
+        let iters = 20;
+        for _ in 0..iters {
+            assert_eq!(read(&jp).len(), 2);
+            assert_eq!(read(&kr)[0].roman, "hangugeo saranghae");
+            assert!(read(&zh)[0].roman.contains("chūn"));
+        }
+        let avg_us = start.elapsed().as_micros() / iters;
+        println!("readings_4lines_avg_us={avg_us}");
+        assert!(avg_us < 50_000, "readings too slow: {avg_us} us");
+    }
 }

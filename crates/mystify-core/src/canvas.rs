@@ -38,6 +38,23 @@ pub async fn load_canvas(
     }))
 }
 
+pub const MAX_CANVAS_BYTES: usize = 24 * 1024 * 1024;
+
+/// Strictly allows only `https://` Canvas CDN URLs with no userinfo, backslashes, or control chars.
+pub fn is_safe_canvas_url(url: &str) -> bool {
+    if url.is_empty()
+        || url.len() > 2048
+        || url.chars().any(|c| c.is_control() || c == '\\')
+    {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty() && !authority.contains('@')
+}
+
 /// Downloads the public Canvas media (video loop / gif / image) from Spotify's
 /// CDN. Video decoding for display is a UI concern.
 pub async fn download_canvas(api: &ApiClient, info: &CanvasInfo) -> Result<Vec<u8>, SpotifyError> {
@@ -45,5 +62,34 @@ pub async fn download_canvas(api: &ApiClient, info: &CanvasInfo) -> Result<Vec<u
         status: 0,
         body: "canvas metadata has no url".into(),
     })?;
-    api.get_public_bytes(url, &[]).await
+    if !is_safe_canvas_url(url) {
+        return Err(SpotifyError::Status {
+            status: 0,
+            body: "canvas URL rejected by security policy".into(),
+        });
+    }
+    let bytes = api.get_public_bytes(url, &[]).await?;
+    if bytes.len() > MAX_CANVAS_BYTES {
+        return Err(SpotifyError::Status {
+            status: 0,
+            body: "canvas media exceeds maximum allowed size".into(),
+        });
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canvas_url_policy_allows_only_clean_https() {
+        assert!(is_safe_canvas_url("https://canvaz.scdn.co/upload/artist/loop.mp4"));
+        assert!(!is_safe_canvas_url("http://canvaz.scdn.co/loop.mp4"));
+        assert!(!is_safe_canvas_url("file:///etc/passwd"));
+        assert!(!is_safe_canvas_url("https://user:pass@canvaz.scdn.co/loop.mp4"));
+        assert!(!is_safe_canvas_url("https://canvaz.scdn.co/a\\b.mp4"));
+        assert!(!is_safe_canvas_url("https://canvaz.scdn.co/a\nb.mp4"));
+        assert!(!is_safe_canvas_url("https:///no-host"));
+    }
 }

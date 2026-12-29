@@ -99,7 +99,32 @@ enum Auth {
 }
 #[cfg(any(target_os = "android", test))]
 pub use media::android_media;
+#[cfg(any(target_os = "android", test))]
+pub use native::android_saf;
 pub use connect::set_device_name;
+
+#[cfg(any(target_os = "android", test))]
+pub fn canvas_b2_self_test() -> (bool, u64) {
+    #[cfg(any(not(windows), test))]
+    {
+        canvas_codec::self_test_canvas()
+    }
+    #[cfg(all(windows, not(test)))]
+    {
+        (true, 0)
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+pub fn discover_b2_self_test() -> bool {
+    discover::b2_self_test()
+}
+
+#[cfg(any(target_os = "android", test))]
+pub fn stats_account_key_safe(user: &str) -> bool {
+    let key = listening::account_key(user);
+    key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
 
 #[cfg(target_os = "android")]
 static ANDROID_TELEMETRY: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
@@ -697,7 +722,7 @@ impl App for Mystify {
         {
             self.a3_suspended = true;
             self.a3_logged_resumed = false;
-            android_log("MYSTIFY_B1_SUSPENDED");
+            android_log("MYSTIFY_B2_SUSPENDED");
         }
     }
     fn woken(&mut self, ctx: &mut Context) {
@@ -737,7 +762,7 @@ impl App for Mystify {
         }
         #[cfg(target_os = "android")]
         android_log(&format!(
-            "MYSTIFY_B1_READY backend={} self_test={}",
+            "MYSTIFY_B2_READY backend={} self_test={}",
             ctx.graphics,
             ANDROID_SELF_TEST.get().map_or("{}", String::as_str)
         ));
@@ -889,7 +914,7 @@ impl App for Mystify {
                 self.a3_logged_first = true;
                 ctx.request_repaint();
                 android_log(&format!(
-                    "MYSTIFY_B1_FRAME frame={} ui_ms={:.2} encode_ms={:.2} backend={} self_test={}",
+                    "MYSTIFY_B2_FRAME frame={} ui_ms={:.2} encode_ms={:.2} backend={} self_test={}",
                     self.a3_frames,
                     info.last.ui_ms,
                     info.last.encode_ms,
@@ -898,14 +923,14 @@ impl App for Mystify {
                 ));
             } else if self.a3_frames == 2 {
                 android_log(&format!(
-                    "MYSTIFY_B1_PERF frame={} ui_ms={:.2} encode_ms={:.2} interval_ms={:.2}",
+                    "MYSTIFY_B2_PERF frame={} ui_ms={:.2} encode_ms={:.2} interval_ms={:.2}",
                     self.a3_frames, info.last.ui_ms, info.last.encode_ms, info.last.interval_ms
                 ));
             } else if self.a3_suspended && !self.a3_logged_resumed {
                 self.a3_suspended = false;
                 self.a3_logged_resumed = true;
                 android_log(&format!(
-                    "MYSTIFY_B1_RESUMED_FRAME frame={} ui_ms={:.2} encode_ms={:.2}",
+                    "MYSTIFY_B2_RESUMED_FRAME frame={} ui_ms={:.2} encode_ms={:.2}",
                     self.a3_frames, info.last.ui_ms, info.last.encode_ms
                 ));
             }

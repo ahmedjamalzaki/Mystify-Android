@@ -37,6 +37,8 @@ pub struct ActiveExport {
 }
 
 pub fn default_download_dir() -> PathBuf {
+    #[cfg(target_os = "android")]
+    return user_data::data_dir().join("Downloads");
     #[cfg(windows)]
     if let Some(dir) = crate::setup::downloads_dir() {
         return dir;

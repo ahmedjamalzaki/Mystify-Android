@@ -15,6 +15,7 @@ mystify-proto = { path = "../mystify-proto" }
 mystify-core = { path = "../mystify-core" }
 mystify-audio = { path = "../mystify-audio" }
 mystify-player = { path = "../mystify-player" }
+serde_json.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["game-activity"] }

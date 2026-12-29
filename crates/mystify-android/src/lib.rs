@@ -1,9 +1,9 @@
-//! Android native bridge crate for Mystify (`v0.2.0-beta.1`).
+//! Android native bridge crate for Mystify (`v0.2.0-beta.2`).
 //!
-//! Beta B1 hardens and verifies the complete audio/DSP/playback stack on
-//! Android (`FLAC 24-bit`, `Ogg Vorbis`, 12-band EQ + 8 effects + Spectrum FFT,
-//! Smart Crossfade/Blender, Loudness BS.1770, Shuffle styles, A-B Repeat,
-//! Sessions/Undo, hardened `AudioFocusController`, and malformed-audio safety).
+//! Beta B2 hardens and verifies lyrics + offline romanization, offline
+//! downloads (Airplane Mode), scoped Android SAF local files with path
+//! traversal protection, Quick Discover, listening stats, Friend Activity,
+//! Spotify DJ, and pure-Rust H.264 Canvas decoding.
 
 #[cfg(target_os = "android")]
 mod android_jni;
@@ -12,7 +12,7 @@ mod android_ui;
 
 pub const APP_NAME: &str = "Mystify";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const ANDROID_STAGE: &str = "beta-b1";
+pub const ANDROID_STAGE: &str = "beta-b2";
 
 /// Returns a short diagnostic string describing the linked Mystify core.
 pub fn bridge_summary() -> String {
@@ -30,7 +30,7 @@ mod tests {
     fn metadata_is_populated() {
         assert_eq!(APP_NAME, "Mystify");
         assert!(!APP_VERSION.is_empty());
-        assert_eq!(ANDROID_STAGE, "beta-b1");
+        assert_eq!(ANDROID_STAGE, "beta-b2");
         assert!(bridge_summary().contains(APP_VERSION));
     }
 
@@ -60,5 +60,15 @@ mod tests {
     fn audio_b1_diagnostics_pass() {
         let report = mystify_audio::diagnostics::run_b1_self_test();
         assert!(report.all_ok(), "audio B1 self-test failed: {report:?}");
+    }
+
+    #[test]
+    fn b2_subsystems_self_test_pass() {
+        assert!(mystify::canvas_b2_self_test().0);
+        assert!(mystify::discover_b2_self_test());
+        assert!(mystify::stats_account_key_safe("../../someone"));
+        assert!(mystify::android_saf::validate_android_picked_path("/data/user/0/../etc").is_none());
+        assert!(mystify_core::canvas::is_safe_canvas_url("https://canvaz.scdn.co/a.mp4"));
+        assert!(!mystify_core::canvas::is_safe_canvas_url("http://canvaz.scdn.co/a.mp4"));
     }
 }

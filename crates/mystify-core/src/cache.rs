@@ -452,4 +452,15 @@ mod tests {
         assert_eq!(fs::read_dir(cache.dir()).unwrap().count(), 5);
         let _ = fs::remove_dir_all(cache.dir());
     }
+
+    #[test]
+    fn cache_keys_block_path_traversal() {
+        let cache = temp_cache("traversal", 1024);
+        let uri = "spotify:track:../../etc/passwd";
+        let key = AudioCache::pin_key(uri);
+        assert!(!key.contains('/') && !key.contains('\\') && !key.contains(".."));
+        assert_eq!(cache.pinned_data_path(uri).parent(), Some(cache.pinned_dir().as_path()));
+        assert_eq!(cache.data_path(uri).parent(), Some(cache.dir()));
+        let _ = fs::remove_dir_all(cache.dir());
+    }
 }

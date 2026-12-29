@@ -6,6 +6,7 @@ use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JObject, JString,
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::{JNIEnv, JavaVM};
 use mystify::android_media::{self, AndroidMediaCommand, AndroidMediaHooks, MediaSnapshot};
+use mystify::android_saf::{self, AndroidSafHooks};
 use mystify_core::login::keystore::{self, KeystoreProvider};
 use mystify_core::playplay::PlayPlayEngine;
 use rust_glass::android_hooks::{self, AndroidPlatformHooks};
@@ -21,10 +22,12 @@ static JVM: OnceLock<JavaVM> = OnceLock::new();
 static KEYSTORE_CLASS_REF: OnceLock<GlobalRef> = OnceLock::new();
 static PLATFORM_CLASS_REF: OnceLock<GlobalRef> = OnceLock::new();
 static MEDIA_CLASS_REF: OnceLock<GlobalRef> = OnceLock::new();
+static SAF_CLASS_REF: OnceLock<GlobalRef> = OnceLock::new();
 
 const KEYSTORE_CLASS: &str = "com/mystify/android/security/KeystoreBridge";
 const PLATFORM_CLASS: &str = "com/mystify/android/platform/AndroidPlatformBridge";
 const MEDIA_CLASS: &str = "com/mystify/android/media/MediaServiceBridge";
+const SAF_CLASS: &str = "com/mystify/android/platform/SafBridge";
 const ANDROID_LOG_INFO: c_int = 4;
 
 extern "C" {
@@ -254,6 +257,45 @@ impl AndroidMediaHooks for JniAndroidMediaHooks {
     }
 }
 
+struct JniAndroidSafHooks;
+
+impl JniAndroidSafHooks {
+    fn call_picker(method: &str) -> Option<String> {
+        let vm = JVM.get()?;
+        let cls_ref = SAF_CLASS_REF.get()?;
+        let mut env = vm.attach_current_thread().ok()?;
+        let cls = <&JClass>::from(cls_ref.as_obj());
+        let value = env
+            .call_static_method(cls, method, "()Ljava/lang/String;", &[])
+            .map_err(|_| clear_java_exception(&mut env))
+            .ok()?;
+        let obj = value.l().ok()?;
+        if obj.is_null() {
+            return None;
+        }
+        let jstr = JString::from(obj);
+        env.get_string(&jstr).ok().map(Into::into)
+    }
+}
+
+impl AndroidSafHooks for JniAndroidSafHooks {
+    fn pick_folder(&self) -> Option<String> {
+        Self::call_picker("pickFolder")
+    }
+
+    fn pick_image(&self) -> Option<String> {
+        Self::call_picker("pickImage")
+    }
+
+    fn pick_extension(&self) -> Option<String> {
+        Self::call_picker("pickExtension")
+    }
+
+    fn pick_theme(&self) -> Option<String> {
+        Self::call_picker("pickTheme")
+    }
+}
+
 fn cache_class_ref(
     env: &mut JNIEnv<'_>,
     slot: &OnceLock<GlobalRef>,
@@ -299,6 +341,7 @@ fn init_inner(
     cache_class_ref(env, &KEYSTORE_CLASS_REF, KEYSTORE_CLASS)?;
     cache_class_ref(env, &PLATFORM_CLASS_REF, PLATFORM_CLASS)?;
     cache_class_ref(env, &MEDIA_CLASS_REF, MEDIA_CLASS)?;
+    cache_class_ref(env, &SAF_CLASS_REF, SAF_CLASS)?;
 
     mystify::set_device_name(model);
     mystify_core::user_data::set_storage_dirs(
@@ -308,6 +351,7 @@ fn init_inner(
     keystore::register_provider(Arc::new(JniKeystoreProvider));
     android_hooks::register_android_hooks(Arc::new(JniAndroidPlatformHooks));
     android_media::register_media_hooks(Arc::new(JniAndroidMediaHooks));
+    android_saf::register_saf_hooks(Arc::new(JniAndroidSafHooks));
     Ok(())
 }
 
@@ -381,11 +425,11 @@ pub(crate) fn run_self_test() -> String {
             && ab.apply(AbRepeatAction::SetEnd, 4000, 10_000)
             && ab.loop_target(4000, 10_000, true, false) == Some(1000);
 
-        let probe_path = data_dir.join("b1_session_probe.json");
-        let tmp_path = data_dir.join("b1_session_probe.json.tmp");
+        let probe_path = data_dir.join("b2_session_probe.json");
+        let tmp_path = data_dir.join("b2_session_probe.json.tmp");
         let session_io_ok = (|| -> std::io::Result<bool> {
             std::fs::create_dir_all(&data_dir)?;
-            let payload = br#"{"stage":"beta-b1","ok":true}"#;
+            let payload = br#"{"stage":"beta-b2","ok":true}"#;
             std::fs::write(&tmp_path, payload)?;
             std::fs::rename(&tmp_path, &probe_path)?;
             let read_back = std::fs::read(&probe_path)?;
@@ -397,9 +441,234 @@ pub(crate) fn run_self_test() -> String {
         shuffle_ok && ab_ok && session_io_ok
     })();
 
-    let ok = storage_ok && keystore_ok && tls_ok && playplay_ok && audio_b1_ok && player_b1_ok;
+    let lyrics_ok = (|| -> bool {
+        use mystify_core::lyrics::{parse_lrc, parse_lyrics};
+        use serde_json::json;
+
+        let sp = json!({
+            "lyrics": {
+                "syncType": "LINE_SYNCED",
+                "isRtlLanguage": true,
+                "lines": [
+                    {
+                        "startTimeMs": "1000",
+                        "words": "مرحبا",
+                        "syllables": [
+                            {"startTimeMs": 1000, "numChars": 3},
+                            {"startTimeMs": 1300, "numChars": 2}
+                        ]
+                    }
+                ]
+            }
+        });
+        let sp_ok = parse_lyrics(&sp).is_some_and(|l| {
+            l.is_rtl && l.sync_type == "LINE_SYNCED" && l.lines.len() == 1 && l.lines[0].syllables.len() == 2
+        });
+        let lrc_ok = parse_lrc(true, b"[00:01.00]<00:01.00>One <00:01.50>two <00:02.00>")
+            .is_some_and(|l| l.lines.len() == 1 && l.lines[0].syllables.len() == 2);
+        let xml_ok = parse_lrc(
+            false,
+            br#"<song xmlns="http://openlyrics.info/namespace/2009/song"><lyrics><verse><lines>Hello<br/>World</lines></verse></lyrics></song>"#,
+        )
+        .is_some_and(|l| l.lines.len() == 2);
+        let rejects_huge = parse_lrc(true, &vec![b'x'; 128 * 1024 + 1]).is_none();
+        sp_ok && lrc_ok && xml_ok && rejects_huge
+    })();
+
+    let readings_start = std::time::Instant::now();
+    let readings_ok = (|| -> bool {
+        let jp = mystify_core::readings::read(&["春が来た".to_owned()]);
+        let kr = mystify_core::readings::read(&["한국어".to_owned()]);
+        let zh = mystify_core::readings::read(&["春天来了".to_owned()]);
+        !jp[0].ruby.is_empty()
+            && jp[0].roman.contains("haru")
+            && kr[0].roman == "hangugeo"
+            && zh[0].roman.contains("chūn")
+    })();
+    let readings_ms = readings_start.elapsed().as_millis() as u64;
+
+    let offline_ok = (|| -> bool {
+        use mystify_core::cache::AudioCache;
+        use mystify_core::catalog::{PlaylistPage, Track};
+        use mystify_core::downloads::{export_file_base, OfflineManifest, OfflinePlaylist};
+
+        let manifest_path = data_dir.join("b2_downloads_probe.json");
+        let audio_dir = cache_dir.join("b2_audio_probe");
+        let _ = std::fs::remove_dir_all(&audio_dir);
+        let cache = AudioCache::new(&audio_dir, 256);
+
+        let track = Track {
+            uri: "spotify:track:b2offline".into(),
+            title: "Offline Probe".into(),
+            artist_names: "Artist".into(),
+            duration_ms: 120_000,
+            playable: true,
+            ..Default::default()
+        };
+        let pin_ok = cache.put_pinned(&track.uri, 22, &[7u8; 128]).is_ok()
+            && cache.put("spotify:track:b2fill", 1, &[3u8; 400]).is_ok()
+            && cache.is_pinned(&track.uri)
+            && cache.open(&track.uri).is_some();
+
+        let mut manifest = OfflineManifest::default();
+        manifest.insert(OfflinePlaylist::from(&PlaylistPage {
+            uri: "spotify:playlist:b2offline".into(),
+            title: "Offline Set".into(),
+            tracks: vec![track.clone()],
+            total_tracks: 1,
+            total_ms: 120_000,
+            ..Default::default()
+        }));
+        let manifest_ok = manifest.save(&manifest_path).is_ok() && {
+            let loaded = OfflineManifest::load(&manifest_path);
+            loaded.get("spotify:playlist:b2offline").is_some()
+                && loaded.library().items.len() == 1
+                && loaded.library().items[0].pinned
+        };
+
+        let mut evil = track;
+        evil.title = "../../etc/passwd".into();
+        evil.artist_names = "..\\win".into();
+        let safe_name = export_file_base(&evil);
+        let safe_key = AudioCache::pin_key("spotify:track:../../etc/passwd");
+        let traversal_blocked = !safe_name.contains('/')
+            && !safe_name.contains('\\')
+            && !safe_key.contains('/')
+            && !safe_key.contains('\\')
+            && !safe_key.contains("..");
+
+        let _ = std::fs::remove_file(&manifest_path);
+        let _ = std::fs::remove_dir_all(&audio_dir);
+        pin_ok && manifest_ok && traversal_blocked
+    })();
+
+    let local_saf_ok = (|| -> bool {
+        use mystify_core::local_files;
+
+        let rejects_bad = android_saf::validate_android_picked_path("../evil").is_none()
+            && android_saf::validate_android_picked_path("content://tree/primary").is_none()
+            && android_saf::validate_android_picked_path("file:///sdcard/a.mp3").is_none()
+            && android_saf::validate_android_picked_path("/data/a:ads").is_none()
+            && android_saf::validate_android_picked_path("/data/a\0.mp3").is_none();
+        let accepts_sandbox = android_saf::validate_android_picked_path(
+            "/data/user/0/com.mystify.android/files/mystify/saf_imports/0123456789abcdef",
+        )
+        .is_some();
+
+        let probe_dir = data_dir.join("b2_local_probe");
+        let _ = std::fs::remove_dir_all(&probe_dir);
+        let sidecar_ok = (|| -> bool {
+            if std::fs::create_dir_all(&probe_dir).is_err() {
+                return false;
+            }
+            let canon = std::fs::canonicalize(&probe_dir).unwrap_or_else(|_| probe_dir.clone());
+            let audio = canon.join("probe.wav");
+            let lrc = canon.join("probe.lrc");
+            if std::fs::write(&audio, b"RIFF").is_err()
+                || std::fs::write(&lrc, b"[00:01.00]Local SAF line").is_err()
+            {
+                return false;
+            }
+            let parsed = local_files::lyric_sidecar(&audio)
+                .filter(|(timed, _)| *timed)
+                .and_then(|(timed, bytes)| mystify_core::lyrics::parse_lrc(timed, &bytes))
+                .is_some_and(|l| l.lines[0].words == "Local SAF line");
+            let blocks_remote = local_files::embedded_cover(std::path::Path::new("file:///etc/passwd")).is_none()
+                && local_files::embedded_cover(std::path::Path::new("../secret.wav")).is_none();
+            parsed && blocks_remote
+        })();
+        let _ = std::fs::remove_dir_all(&probe_dir);
+        rejects_bad && accepts_sandbox && sidecar_ok
+    })();
+
+    let discover_ok = mystify::discover_b2_self_test();
+
+    let stats_ok = (|| -> bool {
+        let key_safe = mystify::stats_account_key_safe("../../someone");
+        let path = data_dir.join("b2_stats_probe.jsonl");
+        let io_ok = (|| -> std::io::Result<bool> {
+            std::fs::write(&path, b"{\"Start\":\"probe\"}\n")?;
+            let ok = std::fs::read_to_string(&path)?.contains("probe");
+            let _ = std::fs::remove_file(&path);
+            Ok(ok)
+        })()
+        .unwrap_or(false);
+        key_safe && io_ok
+    })();
+
+    let friends_ok = (|| -> bool {
+        use mystify_core::friends::{normalize_image_url, parse_buddylist_json, parse_listening_activity_json};
+        use serde_json::json;
+
+        let live = json!({
+            "entities": [{
+                "userEntity": {
+                    "uri": "spotify:user:alice",
+                    "activity": {
+                        "entityUri": "spotify:track:t1",
+                        "contextUri": "spotify:album:a1",
+                        "isPlaying": true,
+                        "timestamp": "2026-12-26T15:10:00Z"
+                    }
+                }
+            }]
+        });
+        let legacy = json!({
+            "friends": [{
+                "timestamp": 2000,
+                "user": { "uri": "spotify:user:bob", "name": "Bob", "imageUrl": "spotify:image:ab12" },
+                "track": { "uri": "spotify:track:t2", "name": "Song" }
+            }]
+        });
+        parse_listening_activity_json(&live).is_ok_and(|v| v.len() == 1 && v[0].playing)
+            && parse_buddylist_json(&legacy).len() == 1
+            && normalize_image_url("javascript:alert(1)").is_empty()
+            && normalize_image_url("http://evil.invalid/a.png").is_empty()
+            && normalize_image_url("spotify:image:../evil").is_empty()
+    })();
+
+    let dj_ok = (|| -> bool {
+        use mystify_core::dj;
+        use serde_json::json;
+
+        dj::is_uri(dj::URI)
+            && dj::is_trusted_page_url(&json!({
+                "next_page_url": "hm://lexicon-session-provider/context-resolve/v2/session/abc?page=1"
+            }))
+            && !dj::is_trusted_page_url(&json!({ "next_page_url": "https://evil.invalid/x" }))
+            && !dj::is_trusted_page_url(&json!({
+                "next_page_url": "hm://lexicon-session-provider/context-resolve/v2/session/%2e%2e/secret"
+            }))
+            && !dj::is_trusted_page_url(&json!({
+                "next_page_url": "hm://lexicon-session-provider/context-resolve/v2/session/a@evil"
+            }))
+            && dj::is_valid_prompt("Chill jazz")
+            && !dj::is_valid_prompt("bad\nprompt")
+    })();
+
+    let (canvas_decode_ok, canvas_ms) = mystify::canvas_b2_self_test();
+    let canvas_ok = canvas_decode_ok
+        && mystify_core::canvas::is_safe_canvas_url("https://canvaz.scdn.co/upload/a/loop.mp4")
+        && !mystify_core::canvas::is_safe_canvas_url("http://canvaz.scdn.co/loop.mp4")
+        && !mystify_core::canvas::is_safe_canvas_url("file:///etc/passwd");
+
+    let ok = storage_ok
+        && keystore_ok
+        && tls_ok
+        && playplay_ok
+        && audio_b1_ok
+        && player_b1_ok
+        && lyrics_ok
+        && readings_ok
+        && offline_ok
+        && local_saf_ok
+        && discover_ok
+        && stats_ok
+        && friends_ok
+        && dj_ok
+        && canvas_ok;
     format!(
-        r#"{{"ok":{ok},"stage":"{}","storage_ok":{storage_ok},"keystore_ok":{keystore_ok},"tls_ok":{tls_ok},"playplay_ok":{playplay_ok},"audio_host":"{audio_host}","audio_b1_ok":{audio_b1_ok},"flac24_ok":{},"ogg_ok":{},"eq12_ok":{},"spectrum_ok":{},"crossfade_ok":{},"loudness_ok":{},"fuzz_ok":{},"player_b1_ok":{player_b1_ok},"dsp_10ms_us":{}}}"#,
+        r#"{{"ok":{ok},"stage":"{}","storage_ok":{storage_ok},"keystore_ok":{keystore_ok},"tls_ok":{tls_ok},"playplay_ok":{playplay_ok},"audio_host":"{audio_host}","audio_b1_ok":{audio_b1_ok},"flac24_ok":{},"ogg_ok":{},"eq12_ok":{},"spectrum_ok":{},"crossfade_ok":{},"loudness_ok":{},"fuzz_ok":{},"player_b1_ok":{player_b1_ok},"dsp_10ms_us":{},"lyrics_ok":{lyrics_ok},"readings_ok":{readings_ok},"readings_ms":{readings_ms},"offline_ok":{offline_ok},"local_saf_ok":{local_saf_ok},"discover_ok":{discover_ok},"stats_ok":{stats_ok},"friends_ok":{friends_ok},"dj_ok":{dj_ok},"canvas_ok":{canvas_ok},"canvas_ms":{canvas_ms}}}"#,
         crate::ANDROID_STAGE,
         audio_b1.flac24_ok,
         audio_b1.ogg_ok,

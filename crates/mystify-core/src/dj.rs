@@ -190,11 +190,26 @@ fn failed(e: SpotifyError) -> &'static str {
 
 fn page_url(v: &Value) -> Option<String> {
     let path = v["next_page_url"].as_str()?.strip_prefix("hm://")?;
+    if path.chars().any(|c| c.is_control() || c == '\\' || c == '@') {
+        return None;
+    }
     let tail = path.strip_prefix(SESSION)?.strip_prefix('/')?;
-    if tail.is_empty() || tail.split('?').next()?.contains("..") {
+    let route = tail.split(['?', '#']).next()?;
+    if tail.is_empty()
+        || route.contains("..")
+        || route.to_ascii_lowercase().contains("%2e")
+    {
         return None;
     }
     Some(format!("{SPCLIENT_BASE}/{path}"))
+}
+
+pub fn is_trusted_page_url(v: &Value) -> bool {
+    page_url(v).is_some()
+}
+
+pub fn is_valid_prompt(text: &str) -> bool {
+    payload(text).is_ok()
 }
 
 async fn assemble(
@@ -447,6 +462,13 @@ mod tests {
     fn trusted_page() {
         assert!(page_url(&json!({"next_page_url":format!("hm://{SESSION}/abc?page=1")})).is_some());
         assert!(page_url(&json!({"next_page_url":"https://other.invalid"})).is_none());
+        assert!(page_url(&json!({"next_page_url":format!("hm://{SESSION}/../secret")})).is_none());
+        assert!(page_url(&json!({"next_page_url":format!("hm://{SESSION}/%2e%2e/secret")})).is_none());
+        assert!(page_url(&json!({"next_page_url":format!("hm://{SESSION}/%2E%2E/secret")})).is_none());
+        assert!(page_url(&json!({"next_page_url":format!("hm://{SESSION}/a\\b")})).is_none());
+        assert!(page_url(&json!({"next_page_url":format!("hm://{SESSION}/a@evil.invalid")})).is_none());
+        assert!(is_valid_prompt("Chill jazz"));
+        assert!(!is_valid_prompt("bad\nprompt"));
     }
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "Uses a signed-in Spotify session"]

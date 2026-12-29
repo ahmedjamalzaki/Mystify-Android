@@ -11,8 +11,94 @@ use windows::{
     Win32::{Media::MediaFoundation::*, System::Com::*, UI::Shell::*},
 };
 
+/// Android Storage Access Framework (SAF) host hooks registered via JNI.
+#[cfg(any(target_os = "android", test))]
+pub mod android_saf {
+    use std::path::{Component, Path};
+    use std::sync::{Arc, OnceLock};
+
+    pub trait AndroidSafHooks: Send + Sync + 'static {
+        fn pick_folder(&self) -> Option<String>;
+        fn pick_image(&self) -> Option<String>;
+        fn pick_extension(&self) -> Option<String>;
+        fn pick_theme(&self) -> Option<String>;
+    }
+
+    static HOOKS: OnceLock<Arc<dyn AndroidSafHooks>> = OnceLock::new();
+
+    pub fn register_saf_hooks(hooks: Arc<dyn AndroidSafHooks>) {
+        let _ = HOOKS.set(hooks);
+    }
+
+    /// Rejects relative paths, traversal (`..`), URI schemes, colons, UNC prefixes,
+    /// and control characters before returning a SAF-picked path to Rust scanners.
+    pub fn validate_android_picked_path(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 4096
+            || !trimmed.starts_with('/')
+            || trimmed.starts_with("//")
+            || trimmed.contains(['\0', '\n', '\r', '\\', ':'])
+        {
+            return None;
+        }
+        let path = Path::new(trimmed);
+        if path.components().any(|c| matches!(c, Component::ParentDir)) {
+            return None;
+        }
+        Some(trimmed.to_owned())
+    }
+
+    fn sanitize(opt: Option<String>) -> Option<String> {
+        opt.and_then(|s| validate_android_picked_path(&s))
+    }
+
+    pub(crate) fn pick_folder() -> Option<String> {
+        sanitize(HOOKS.get()?.pick_folder())
+    }
+
+    pub(crate) fn pick_image() -> Option<String> {
+        sanitize(HOOKS.get()?.pick_image())
+    }
+
+    pub(crate) fn pick_extension() -> Option<String> {
+        sanitize(HOOKS.get()?.pick_extension())
+    }
+
+    pub(crate) fn pick_theme() -> Option<String> {
+        sanitize(HOOKS.get()?.pick_theme())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn rejects_traversal_uris_and_control_chars() {
+            assert_eq!(
+                validate_android_picked_path("/data/user/0/com.mystify.android/files/mystify/saf_imports/0123456789abcdef").as_deref(),
+                Some("/data/user/0/com.mystify.android/files/mystify/saf_imports/0123456789abcdef")
+            );
+            for bad in [
+                "",
+                "relative/music",
+                "/data/user/0/../etc/passwd",
+                "content://com.android.externalstorage.documents/tree/primary",
+                "file:///sdcard/Music",
+                "//server/share/music",
+                "/data/music\\song.mp3",
+                "/data/music:ads",
+                "/data/music\0.mp3",
+                "/data/music\n.mp3",
+            ] {
+                assert!(validate_android_picked_path(bad).is_none(), "should reject: {bad:?}");
+            }
+        }
+    }
+}
+
 /// Asks with the first dialog tool of the desktop that is installed.
-#[cfg(all(not(windows), not(target_os = "macos")))]
+#[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "android")))]
 fn run_dialog(zenity: &[&str], kdialog: &[&str]) -> Option<String> {
     [("zenity", zenity), ("kdialog", kdialog)].into_iter().find_map(|(bin, args)| {
         let out = std::process::Command::new(bin).args(args).output().ok()?;
@@ -28,7 +114,7 @@ fn run_dialog(choose: &str) -> Option<String> {
     printed_path(out)
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "android")))]
 fn printed_path(out: std::process::Output) -> Option<String> {
     let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !path.is_empty()).then_some(path)
@@ -59,6 +145,8 @@ fn run_dialog(options: FILEOPENDIALOGOPTIONS) -> Option<String> {
 }
 
 pub fn pick_folder() -> Option<String> {
+    #[cfg(target_os = "android")]
+    return android_saf::pick_folder();
     #[cfg(windows)]
     return run_dialog(FOS_PICKFOLDERS);
     #[cfg(target_os = "macos")]
@@ -66,16 +154,18 @@ pub fn pick_folder() -> Option<String> {
         r#"choose folder with prompt "{}""#,
         crate::i18n::tr("Choose a music folder")
     ));
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "android")))]
     run_dialog(&["--file-selection", "--directory"], &["--getexistingdirectory", "."])
 }
 
 pub fn pick_image() -> Option<String> {
+    #[cfg(target_os = "android")]
+    return android_saf::pick_image();
     #[cfg(windows)]
     return run_dialog(FOS_FILEMUSTEXIST);
     #[cfg(target_os = "macos")]
     return run_dialog(r#"choose file with prompt "Choose cover image""#);
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "android")))]
     run_dialog(
         &["--file-selection", "--file-filter=Images | *.png *.jpg *.jpeg"],
         &["--getopenfilename", ".", "*.png *.jpg *.jpeg"],
@@ -83,11 +173,13 @@ pub fn pick_image() -> Option<String> {
 }
 
 pub fn pick_extension() -> Option<String> {
+    #[cfg(target_os = "android")]
+    return android_saf::pick_extension();
     #[cfg(windows)]
     return run_dialog(FOS_FILEMUSTEXIST);
     #[cfg(target_os = "macos")]
     return run_dialog(r#"choose file with prompt "Choose extension (.js)""#);
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "android")))]
     run_dialog(
         &["--file-selection", "--file-filter=JavaScript | *.js"],
         &["--getopenfilename", ".", "*.js"],
@@ -95,11 +187,13 @@ pub fn pick_extension() -> Option<String> {
 }
 
 pub fn pick_theme() -> Option<String> {
+    #[cfg(target_os = "android")]
+    return android_saf::pick_theme();
     #[cfg(windows)]
     return run_dialog(FOS_FILEMUSTEXIST);
     #[cfg(target_os = "macos")]
     return run_dialog(r#"choose file with prompt "Choose theme (.css)""#);
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "android")))]
     run_dialog(
         &["--file-selection", "--file-filter=Themes | *.css"],
         &["--getopenfilename", ".", "*.css"],
@@ -182,8 +276,13 @@ pub fn copy_image(image: &image::RgbaImage) -> Result<(), String> {
     out?.status.success().then_some(()).ok_or_else(|| "osascript failed".into())
 }
 
+#[cfg(target_os = "android")]
+pub fn copy_image(_image: &image::RgbaImage) -> Result<(), String> {
+    Err("image clipboard is not supported on Android".into())
+}
+
 /// Puts a picture on the clipboard with the tool of the desktop that is installed.
-#[cfg(all(not(windows), not(target_os = "macos")))]
+#[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "android")))]
 pub fn copy_image(image: &image::RgbaImage) -> Result<(), String> {
     use std::{io::Write, process::{Command, Stdio}};
     let png = png(image)?;

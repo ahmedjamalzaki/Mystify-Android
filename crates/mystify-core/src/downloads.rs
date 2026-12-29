@@ -508,4 +508,20 @@ mod tests {
         assert!(!cache.is_pinned("spotify:track:a"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn export_blocks_path_traversal_components() {
+        let dir = temp("traversal");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut t = track("evil", "../../etc/passwd");
+        t.artist_names = "..\\..\\win".into();
+        let out = export_file_path(&dir, &t, 16);
+        assert_eq!(out.parent(), Some(dir.as_path()));
+        let name = out.file_name().unwrap().to_string_lossy();
+        assert!(!name.contains('/') && !name.contains('\\'));
+        t.title = "..".into();
+        t.artist_names.clear();
+        assert_eq!(export_file_base(&t), "Track");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

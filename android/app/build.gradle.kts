@@ -11,8 +11,8 @@ android {
         applicationId = "com.mystify.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.2.0-beta.1"
+        versionCode = 6
+        versionName = "0.2.0-beta.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
