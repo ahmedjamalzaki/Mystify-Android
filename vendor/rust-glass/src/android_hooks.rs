@@ -1,9 +1,43 @@
 //! Platform hooks supplied by the Android host (clipboard, external URLs,
 //! soft keyboard IME visibility, and safe-area window insets).
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 #[cfg(not(test))]
 use std::sync::RwLock;
+
+static HAS_CACHED_INSETS: AtomicBool = AtomicBool::new(false);
+static CACHED_INSETS: [AtomicU32; 4] = [
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+];
+
+/// Pushes safe-area insets `[top, right, bottom, left]` in physical pixels from
+/// Kotlin `OnApplyWindowInsetsListener`, avoiding per-frame JNI calls.
+pub fn set_cached_safe_insets_px(insets: [f32; 4]) {
+    for (slot, val) in CACHED_INSETS.iter().zip(insets) {
+        let clamped = if val.is_finite() { val.max(0.0) } else { 0.0 };
+        slot.store(clamped.to_bits(), Ordering::Relaxed);
+    }
+    HAS_CACHED_INSETS.store(true, Ordering::Release);
+}
+
+/// Returns cached safe-area insets pushed by Android, falling back to JNI once if unset.
+#[allow(dead_code)]
+pub(crate) fn cached_safe_insets_px() -> [f32; 4] {
+    if HAS_CACHED_INSETS.load(Ordering::Acquire) {
+        [
+            f32::from_bits(CACHED_INSETS[0].load(Ordering::Relaxed)),
+            f32::from_bits(CACHED_INSETS[1].load(Ordering::Relaxed)),
+            f32::from_bits(CACHED_INSETS[2].load(Ordering::Relaxed)),
+            f32::from_bits(CACHED_INSETS[3].load(Ordering::Relaxed)),
+        ]
+    } else {
+        safe_insets_px()
+    }
+}
 
 /// Callbacks provided by the Android host activity via JNI.
 pub trait AndroidPlatformHooks: Send + Sync {
@@ -131,5 +165,8 @@ mod tests {
         assert_eq!(*mock.ime.lock().unwrap(), [true, false]);
 
         assert_eq!(safe_insets_px(), [84.0, 0.0, 48.0, 0.0]);
+
+        set_cached_safe_insets_px([100.0, 0.0, 64.0, f32::NAN]);
+        assert_eq!(cached_safe_insets_px(), [100.0, 0.0, 64.0, 0.0]);
     }
 }

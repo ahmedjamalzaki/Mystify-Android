@@ -692,8 +692,12 @@ impl Desk {
             if list_find { list_find_rect } else { Rect::default() },
             if drawer > 0.05 { rect(s.left() + gap, top, (s.width() * 0.82).min(340.), s.height() - gap * 2.) } else { Rect::default() },
         ];
-        self.content(ctx, page, (1. - expand * 2.).max(0.), (inset, bottom_reserve), (18., 44.), 1., 0.);
-        self.v.page_targets = self.v.right_targets.len();
+        // Skip laying out and painting the obscured main page when the full-width
+        // mobile inspector (Lyrics / Queue / Friends / Devices) completely covers it.
+        if pane < 0.995 {
+            self.content(ctx, page, (1. - expand * 2.).max(0.), (inset, bottom_reserve), (18., 44.), 1., 0.);
+            self.v.page_targets = self.v.right_targets.len();
+        }
 
         // Compact floating mini player bar + bottom navigation bar.
         if expand < 0.999 {
@@ -1115,7 +1119,8 @@ impl Desk {
             let clip = if css::spotify() { body.expand2(vec2(if matches!(&self.route, Route::Search(q) if !q.is_empty()) { spotify::SIDE } else { 0. }, 0.)) } else { body.expand(42.) };
             ui.clip = clip;
             if let Some((_, _, inn, _)) = slide {
-                if old_a > 0.001 {
+                let skip_old = ctx.quality == Quality::Low || ctx.theme.reduce_motion;
+                if !skip_old && old_a > 0.001 {
                     if let Some(old_route) = self.v.prev_route.clone() {
                         let old_page = self.v.prev_page.clone();
                         if old_page.is_some() || !old_route.loads() {
@@ -1136,7 +1141,7 @@ impl Desk {
                         }
                     }
                 }
-                if inn >= 1. {
+                if skip_old || inn >= 1. {
                     self.v.prev_page = None;
                     self.v.prev_route = None;
                 }

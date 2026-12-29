@@ -467,6 +467,7 @@ impl Graphics {
             Self::Off => Quality::Low,
             _ if eco => Quality::Low,
             Self::Maximum => Quality::Full,
+            Self::Medium if cfg!(target_os = "android") => Quality::Auto,
             Self::Medium => Quality::Reduced,
         };
         ctx.theme.reduce_motion = reduce || self == Self::Off;

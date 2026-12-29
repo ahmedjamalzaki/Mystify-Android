@@ -17,8 +17,10 @@ use std::{
 };
 
 const API: &str = include_str!("api.js");
-const MEMORY: usize = 128 << 20;
+/// Lower QuickJS heap & OS stack ceilings on Android to prevent lmkd kills on 2-3 GB budget phones.
+const MEMORY: usize = if cfg!(target_os = "android") { 32 << 20 } else { 128 << 20 };
 const STACK: usize = 1 << 20;
+const THREAD_STACK: usize = if cfg!(target_os = "android") { 4 << 20 } else { 8 << 20 };
 /// How long an extension may take to start, and to answer one event.
 const START: Duration = Duration::from_secs(5);
 const TURN: Duration = Duration::from_secs(2);
@@ -296,7 +298,7 @@ impl Handle {
         let (stop, waiting) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
         let out = Out { run: start.run, calls, waiting: waiting.clone(), wake };
         let ends = stop.clone();
-        let thread = std::thread::Builder::new().name("mystify-extension".into()).stack_size(8 << 20).spawn(move || {
+        let thread = std::thread::Builder::new().name("mystify-extension".into()).stack_size(THREAD_STACK).spawn(move || {
             let end = run(&start, &rx, &out, &ends);
             let _ = out.calls.send((out.run, Call::Over(end)));
             (out.wake)()
@@ -531,6 +533,40 @@ fn run(start: &Start, events: &Receiver<String>, out: &Out, stop: &Arc<AtomicBoo
         log.borrow_mut().line(&format!("error {end}"))
     }
     end
+}
+
+/// Fast isolated sandbox self-test: verifies QuickJS execution under `MEMORY`/`STACK`
+/// limits AND verifies the infinite-loop watchdog interrupts runaway JS promptly.
+pub(crate) fn sandbox_probe() -> (bool, bool, u64) {
+    let start = Instant::now();
+    let Ok(rt) = Runtime::new() else {
+        return (false, false, 0);
+    };
+    rt.set_memory_limit(MEMORY);
+    rt.set_max_stack_size(STACK);
+    let Ok(ctx) = Context::full(&rt) else {
+        return (false, false, 0);
+    };
+    let basic_ok = ctx.with(|c| {
+        let val: Result<i32, _> = c.eval("JSON.parse('{\"n\":42}').n + 1");
+        val.is_ok_and(|n| n == 43)
+    });
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let tripped = Rc::new(Cell::new(false));
+    let tripped_cb = tripped.clone();
+    rt.set_interrupt_handler(Some(Box::new(move || {
+        if Instant::now() >= deadline {
+            tripped_cb.set(true);
+            return true;
+        }
+        false
+    })));
+    let watchdog_ok = ctx.with(|c| {
+        let res: Result<Value, _> = c.eval("while (true) {}");
+        res.is_err() && tripped.get()
+    });
+    rt.set_interrupt_handler(None);
+    (basic_ok, watchdog_ok, start.elapsed().as_millis() as u64)
 }
 
 fn eval<'js, V: rquickjs::FromJs<'js>>(ctx: &Ctx<'js>, file: &str, code: &str) -> rquickjs::Result<V> {

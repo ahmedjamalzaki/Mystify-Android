@@ -99,7 +99,21 @@ impl Theme {
 /// A file name without a way out of the folder.
 fn plain_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    !name.contains(['/', '\\', ':']) && [".png", ".jpg", ".jpeg", ".webp"].iter().any(|e| lower.len() > e.len() && lower.ends_with(e))
+    !name.is_empty()
+        && !name.contains(['/', '\\', ':', '\0', '\n', '\r'])
+        && !name.contains("..")
+        && !name.chars().any(char::is_control)
+        && [".png", ".jpg", ".jpeg", ".webp"].iter().any(|e| lower.len() > e.len() && lower.ends_with(e))
+}
+
+pub(crate) fn b3_themes_path_ok() -> bool {
+    plain_name("sky.png")
+        && !plain_name("../sky.png")
+        && !plain_name("a/sky.png")
+        && !plain_name("a\\sky.png")
+        && !plain_name("sky.png:ads")
+        && !plain_name("a..b.png")
+        && !plain_name("sky\n.png")
 }
 fn unquote(s: &str) -> &str {
     let s = s.trim();
@@ -246,15 +260,25 @@ impl Library {
 impl Desk {
     /// Follows the theme files and puts the chosen theme below everything else.
     pub fn theme_step(&mut self, ctx: &mut Context) {
-        let watch = self.effective_theme().starts_with(OWN) || self.route == Route::Settings;
-        if watch && self.themes.unsaved.is_none() && self.themes.scanned.is_none_or(|at| at.elapsed() >= Duration::from_millis(500)) {
+        let own_active = self.effective_theme().starts_with(OWN);
+        let watch = own_active || self.route == Route::Settings;
+        let scan_every = if cfg!(target_os = "android") {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_millis(500)
+        };
+        if watch && self.themes.unsaved.is_none() && self.themes.scanned.is_none_or(|at| at.elapsed() >= scan_every) {
             self.themes.scan(&folder());
         }
         if self.themes.unsaved.as_ref().is_some_and(|(_, at)| !ctx.input.down && at.elapsed() >= Duration::from_millis(400)) {
             self.themes.write(&folder());
         }
-        if watch {
-            ctx.request_repaint_after(Duration::from_secs(1));
+        if own_active {
+            ctx.request_repaint_after(if cfg!(target_os = "android") {
+                Duration::from_secs(3)
+            } else {
+                Duration::from_secs(1)
+            });
         }
         css::set_base(self.theme_base());
         let theme = css::active();
@@ -400,5 +424,14 @@ mod tests {
         assert!([c.panel_radius, c.card_radius, c.button_radius, c.cover_radius, c.gap, c.row_height, c.cover_size].iter().all(Option::is_some));
         let full = Base::File(c).colors(Skin::Spotify);
         assert_eq!((full.button_bg, full.play_bg), (c.raised, c.accent), "the rest comes from the main colors");
+    }
+
+    #[test]
+    fn plain_name_rejects_traversal_and_controls() {
+        assert!(plain_name("sky.png"));
+        assert!(plain_name("cover.webp"));
+        for bad in ["../sky.png", "a/sky.png", "a\\sky.png", "sky.png:ads", "a..b.png", "sky\n.png", "sky\0.png", ".png"] {
+            assert!(!plain_name(bad), "expected rejection for {bad:?}");
+        }
     }
 }

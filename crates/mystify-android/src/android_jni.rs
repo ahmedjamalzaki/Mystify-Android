@@ -3,7 +3,7 @@
 //! to `mystify`, `mystify-core`, and `rust-glass`.
 
 use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JObject, JString, JValue};
-use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::{JNIEnv, JavaVM};
 use mystify::android_media::{self, AndroidMediaCommand, AndroidMediaHooks, MediaSnapshot};
 use mystify::android_saf::{self, AndroidSafHooks};
@@ -318,6 +318,7 @@ fn init_inner(
     files_dir: JString<'_>,
     cache_dir: JString<'_>,
     device_model: JString<'_>,
+    system_locale: JString<'_>,
 ) -> Result<(), String> {
     let files: String = env
         .get_string(&files_dir)
@@ -330,6 +331,10 @@ fn init_inner(
     let model: String = env
         .get_string(&device_model)
         .map_err(|e| format!("device_model: {e}"))?
+        .into();
+    let locale: String = env
+        .get_string(&system_locale)
+        .map_err(|e| format!("system_locale: {e}"))?
         .into();
 
     // Note: android-activity initializes ndk_context automatically before android_main.
@@ -344,6 +349,7 @@ fn init_inner(
     cache_class_ref(env, &SAF_CLASS_REF, SAF_CLASS)?;
 
     mystify::set_device_name(model);
+    mystify::set_system_locale(locale);
     mystify_core::user_data::set_storage_dirs(
         PathBuf::from(files).join("mystify"),
         PathBuf::from(cache).join("mystify"),
@@ -652,6 +658,10 @@ pub(crate) fn run_self_test() -> String {
         && !mystify_core::canvas::is_safe_canvas_url("http://canvaz.scdn.co/loop.mp4")
         && !mystify_core::canvas::is_safe_canvas_url("file:///etc/passwd");
 
+    let ui_stress = mystify::stress::run_ui_stress(30);
+    let backend_stress = mystify::stress::run_backend_stress();
+    let quickjs_sandbox_ok = backend_stress.quickjs_watchdog_ok && backend_stress.quickjs_ssrf_ok;
+
     let ok = storage_ok
         && keystore_ok
         && tls_ok
@@ -666,9 +676,11 @@ pub(crate) fn run_self_test() -> String {
         && stats_ok
         && friends_ok
         && dj_ok
-        && canvas_ok;
+        && canvas_ok
+        && ui_stress.ok
+        && backend_stress.ok;
     format!(
-        r#"{{"ok":{ok},"stage":"{}","storage_ok":{storage_ok},"keystore_ok":{keystore_ok},"tls_ok":{tls_ok},"playplay_ok":{playplay_ok},"audio_host":"{audio_host}","audio_b1_ok":{audio_b1_ok},"flac24_ok":{},"ogg_ok":{},"eq12_ok":{},"spectrum_ok":{},"crossfade_ok":{},"loudness_ok":{},"fuzz_ok":{},"player_b1_ok":{player_b1_ok},"dsp_10ms_us":{},"lyrics_ok":{lyrics_ok},"readings_ok":{readings_ok},"readings_ms":{readings_ms},"offline_ok":{offline_ok},"local_saf_ok":{local_saf_ok},"discover_ok":{discover_ok},"stats_ok":{stats_ok},"friends_ok":{friends_ok},"dj_ok":{dj_ok},"canvas_ok":{canvas_ok},"canvas_ms":{canvas_ms}}}"#,
+        r#"{{"ok":{ok},"stage":"{}","storage_ok":{storage_ok},"keystore_ok":{keystore_ok},"tls_ok":{tls_ok},"playplay_ok":{playplay_ok},"audio_host":"{audio_host}","audio_b1_ok":{audio_b1_ok},"flac24_ok":{},"ogg_ok":{},"eq12_ok":{},"spectrum_ok":{},"crossfade_ok":{},"loudness_ok":{},"fuzz_ok":{},"player_b1_ok":{player_b1_ok},"dsp_10ms_us":{},"lyrics_ok":{lyrics_ok},"readings_ok":{readings_ok},"readings_ms":{readings_ms},"offline_ok":{offline_ok},"local_saf_ok":{local_saf_ok},"discover_ok":{discover_ok},"stats_ok":{stats_ok},"friends_ok":{friends_ok},"dj_ok":{dj_ok},"canvas_ok":{canvas_ok},"canvas_ms":{canvas_ms},"connect_ok":{},"themes_css_ok":{},"quickjs_ok":{},"quickjs_sandbox_ok":{quickjs_sandbox_ok},"i18n_13_ok":{},"security_b3_ok":{},"ui_stress_ok":{},"ui_stress_p95_us":{},"backend_stress_ms":{}}}"#,
         crate::ANDROID_STAGE,
         audio_b1.flac24_ok,
         audio_b1.ogg_ok,
@@ -678,6 +690,14 @@ pub(crate) fn run_self_test() -> String {
         audio_b1.loudness_ok,
         audio_b1.fuzz_ok,
         audio_b1.dsp_10ms_callback_us,
+        backend_stress.connect_ok,
+        backend_stress.themes_css_ok,
+        backend_stress.quickjs_ok,
+        backend_stress.i18n_13_ok,
+        backend_stress.security_b3_ok,
+        ui_stress.ok,
+        ui_stress.p95_us,
+        backend_stress.total_ms,
     )
 }
 
@@ -689,14 +709,27 @@ pub extern "system" fn Java_com_mystify_android_NativeBridge_nativeInit(
     files_dir: JString<'_>,
     cache_dir: JString<'_>,
     device_model: JString<'_>,
+    system_locale: JString<'_>,
 ) -> jboolean {
-    match init_inner(&mut env, files_dir, cache_dir, device_model) {
+    match init_inner(&mut env, files_dir, cache_dir, device_model, system_locale) {
         Ok(()) => JNI_TRUE,
         Err(_) => {
             clear_java_exception(&mut env);
             JNI_FALSE
         }
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_mystify_android_NativeBridge_nativeUpdateSafeInsets(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    top: jfloat,
+    right: jfloat,
+    bottom: jfloat,
+    left: jfloat,
+) {
+    android_hooks::set_cached_safe_insets_px([top, right, bottom, left]);
 }
 
 #[no_mangle]

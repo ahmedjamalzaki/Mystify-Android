@@ -4,7 +4,7 @@ use super::*;
 use css::{Base, CustomTheme};
 
 mod editor;
-mod files;
+pub(crate) mod files;
 pub use files::{folder, is_own, Library, PICTURE};
 
 pub const FONT: &str = "Spotify Mix UI";

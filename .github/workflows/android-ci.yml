@@ -3,6 +3,7 @@ name: Android CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -61,7 +62,7 @@ jobs:
           END=$(date +%s)
           echo "MYSTIFY_TESTS_SECONDS=$((END - START))" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Performance baseline — PlayPlay, Keystore, DSP, Readings & H.264 Canvas release benchmark
+      - name: Performance & Stress Bar — PlayPlay, Keystore, DSP, Readings, Canvas, UI & Backend Stress Benchmarks
         run: |
           START=$(date +%s)
           cargo test --release -p mystify-core playplay -- --nocapture
@@ -70,13 +71,17 @@ jobs:
           READINGS_OUT=$(cargo test --release -p mystify-core perf_readings_offline_under_budget -- --nocapture | grep 'readings_4lines_avg_us=' || true)
           DSP_OUT=$(cargo test --release -p mystify-audio perf_dsp_10ms_callback_under_budget -- --nocapture | grep 'dsp_10ms_callback_avg_us=' || true)
           CANVAS_OUT=$(cargo test --release -p mystify --lib perf_canvas_h264_decode_under_budget -- --nocapture | grep 'canvas_h264_decode_ms=' || true)
+          UI_STRESS_OUT=$(cargo test --release -p mystify --lib perf_ui_stress_benchmark -- --nocapture | grep 'ui_stress_avg_us=' || true)
+          BE_STRESS_OUT=$(cargo test --release -p mystify --lib perf_backend_stress_benchmark -- --nocapture | grep 'backend_stress_ms=' || true)
           {
-            echo "### Beta B2 Performance Metrics (Host)"
+            echo "### Beta B3 Performance & Stress Bar Metrics (Host)"
             echo "- PlayPlay release test elapsed: $((END - START))s"
             echo "- Keystore AEAD micro-benchmark: ${KS_OUT:-n/a}"
             echo "- DSP 10ms callback micro-benchmark (12-band EQ + Reverb + Spectrum + Limiter + Blender): ${DSP_OUT:-n/a}"
             echo "- Offline Readings (JP/KR/CH) 4-line micro-benchmark: ${READINGS_OUT:-n/a}"
             echo "- H.264 Canvas decode (288x512 NV12) micro-benchmark: ${CANVAS_OUT:-n/a}"
+            echo "- UI Stress Bar (1080x2400 @ 3x DPI, 6 glass + 120 rows, 60 frames): ${UI_STRESS_OUT:-n/a}"
+            echo "- Backend Stress Bar (Connect + 500-rule CSS + QuickJS Watchdog + 13 Langs): ${BE_STRESS_OUT:-n/a}"
             echo "- Bundled assets footprint:"
             echo '```'
             du -sh \
@@ -94,15 +99,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Run Phase 0 + A1-A3 + B1 + B2 security gate script
-        run: bash tests/security/check_b2.sh
+      - name: Run Phase 0 + A1-A3 + B1-B3 security & performance gate script
+        run: bash tests/security/check_b3.sh
 
       - name: Install cargo-audit
         uses: taiki-e/install-action@cargo-audit
 
       - name: Run cargo audit (report baseline CVEs)
         run: |
-          echo "### Cargo Audit Report (Beta B2)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Cargo Audit Report (Beta B3)" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           if cargo audit 2>&1 | tee audit-report.txt | tee -a "$GITHUB_STEP_SUMMARY"; then
             echo "cargo-audit: clean"
@@ -115,14 +120,14 @@ jobs:
             exit 1
           fi
 
-      - name: Secret scan on Phase 0 + A1-A3 + B1 + B2 files (gitleaks CLI)
+      - name: Secret scan on Phase 0 + A1-A3 + B1-B3 files (gitleaks CLI)
         run: |
           GITLEAKS_VER="8.24.2"
           curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" -o gitleaks.tar.gz
           tar -xzf gitleaks.tar.gz gitleaks
           chmod +x gitleaks
           mkdir -p /tmp/gitleaks-scan
-          for p in android crates/mystify-android crates/mystify-core/src/login/keystore.rs crates/mystify-core/src/canvas.rs crates/mystify-core/src/dj.rs crates/mystify-core/src/friends.rs vendor/rust-glass/src/android_hooks.rs crates/mystify/src/media.rs crates/mystify/src/native.rs crates/mystify/src/canvas_codec.rs crates/mystify/src/offline.rs crates/mystify-audio/src/diagnostics.rs crates/mystify-audio/src/flac.rs crates/mystify-audio/src/ogg.rs .github tests docs PROGRESS.md .gitignore Cargo.toml; do
+          for p in android crates/mystify-android crates/mystify-core/src/login/keystore.rs crates/mystify-core/src/canvas.rs crates/mystify-core/src/dj.rs crates/mystify-core/src/friends.rs vendor/rust-glass/src/android_hooks.rs vendor/rust-glass/src/app.rs vendor/rust-glass/src/gpu/mod.rs crates/mystify/src/media.rs crates/mystify/src/native.rs crates/mystify/src/canvas_codec.rs crates/mystify/src/offline.rs crates/mystify/src/stress.rs crates/mystify/src/css.rs crates/mystify/src/session.rs crates/mystify/src/extensions/engine.rs crates/mystify/src/extensions/mod.rs crates/mystify/src/themes/files.rs crates/mystify/src/i18n/mod.rs crates/mystify-audio/src/diagnostics.rs crates/mystify-audio/src/flac.rs crates/mystify-audio/src/ogg.rs .github tests docs PROGRESS.md .gitignore Cargo.toml; do
             cp -r "$p" /tmp/gitleaks-scan/
           done
           ./gitleaks detect --source /tmp/gitleaks-scan --no-git --no-banner --redact --verbose --exit-code 1
@@ -213,7 +218,7 @@ jobs:
           AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
           PERMS=$("$AAPT2" dump permissions "$APK")
           {
-            echo "### Beta B2 (v0.2.0-beta.2) APK & Native Library Report"
+            echo "### Beta B3 (v0.2.0-beta.3) APK & Native Library Report"
             echo "- APK size: $(du -h "$APK" | cut -f1) ($(stat -c%s "$APK") bytes)"
             echo "- Native libraries:"
             echo '```'
@@ -225,10 +230,10 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Beta B2 (v0.2.0-beta.2) Debug APK artifact
+      - name: Upload Beta B3 (v0.2.0-beta.3) Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mystify-android-beta-b2-debug-apk
+          name: mystify-android-beta-b3-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
@@ -240,10 +245,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Download Beta B2 Debug APK
+      - name: Download Beta B3 Debug APK
         uses: actions/download-artifact@v4
         with:
-          name: mystify-android-beta-b2-debug-apk
+          name: mystify-android-beta-b3-debug-apk
           path: apk
 
       - name: Enable KVM group permissions
@@ -252,7 +257,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run Full Mystify App Beta B2 Emulator Test (Lyrics/Readings, Offline Airplane Mode, SAF, Discover, Stats, Friends, DJ, H.264 Canvas)
+      - name: Run Full Mystify App Beta B3 Emulator Stress & Security Test (UI/Backend Stress, QuickJS Sandbox, Connect, Themes/CSS, 13 Langs, Airplane Mode)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -260,14 +265,51 @@ jobs:
           target: default
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: bash tests/android/emulator_smoke_b2.sh
+          script: bash tests/android/emulator_smoke_b3.sh
 
-      - name: Upload Beta B2 Emulator Screenshots
+      - name: Upload Beta B3 Emulator Screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mystify-android-beta-b2-screenshots
+          name: mystify-android-beta-b3-screenshots
           path: |
-            mystify_b2_launch.png
-            mystify_b2_after_tap.png
+            mystify_b3_launch.png
+            mystify_b3_after_stress.png
           if-no-files-found: ignore
+
+  github-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [functional-and-performance, security-audit, android-cross-compile-and-apk, android-emulator-smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download verified Beta B3 APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mystify-android-beta-b3-debug-apk
+          path: release-out
+
+      - name: Package APK & SHA256SUMS.txt and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          APK_NAME="mystify-android-${TAG}-universal-debug.apk"
+          mv release-out/app-debug.apk "release-out/${APK_NAME}"
+          (cd release-out && sha256sum "${APK_NAME}" > SHA256SUMS.txt)
+          cat "release-out/SHA256SUMS.txt"
+          FLAGS=()
+          if echo "$TAG" | grep -qE '-(alpha|beta)'; then
+            FLAGS+=(--prerelease)
+          fi
+          gh release create "$TAG" \
+            "release-out/${APK_NAME}" \
+            "release-out/SHA256SUMS.txt" \
+            --title "Mystify-Android ${TAG}" \
+            --generate-notes \
+            "${FLAGS[@]}"

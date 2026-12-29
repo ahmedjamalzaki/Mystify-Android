@@ -46,6 +46,7 @@ pub mod context;
 pub mod geometry;
 pub(crate) mod gpu;
 mod raster;
+pub use gpu::bench_plan_and_damage;
 pub mod headless;
 pub mod icon;
 pub mod input;

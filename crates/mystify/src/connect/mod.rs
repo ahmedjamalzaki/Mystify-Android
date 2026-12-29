@@ -81,6 +81,36 @@ pub(super) fn device_name() -> &'static str {
     })
 }
 
+pub(crate) fn b3_connect_self_test() -> bool {
+    let info = device("probe-id", 0.5);
+    let expected_type = if cfg!(target_os = "android") {
+        DeviceType::SMARTPHONE
+    } else {
+        DeviceType::COMPUTER
+    };
+    let type_ok = info.device_type.enum_value() == Ok(expected_type);
+    let proto_ok = info
+        .write_to_bytes()
+        .ok()
+        .and_then(|bytes| DeviceInfo::parse_from_bytes(&bytes).ok())
+        .is_some_and(|parsed| {
+            parsed.device_id == "probe-id"
+                && parsed.device_type.enum_value() == Ok(expected_type)
+                && parsed.capabilities.is_some()
+        });
+    let subtitle_ok = DeviceView {
+        is_self: true,
+        ..Default::default()
+    }
+    .subtitle()
+        == if cfg!(target_os = "android") {
+            tr("This phone")
+        } else {
+            tr("This computer")
+        };
+    !device_name().is_empty() && type_ok && proto_ok && subtitle_ok
+}
+
 fn device(id: &str, volume: f32) -> DeviceInfo {
     DeviceInfo {
         name: device_name().into(),

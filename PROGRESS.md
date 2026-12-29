@@ -12,7 +12,7 @@
 | Alpha (`v0.1.0-alpha`) | **A2** | تكييف محرك الواجهة `vendor/rust-glass` لأندرويد (`GameActivity`، Lifecycle، Vulkan/GLES3، IME، Clipboard، Insets) | ✅ مكتمل ومُتحقق (Emulator + CI Green) |
 | Alpha (`v0.1.0-alpha`) | **A3** | دمج `crates/mystify` في APK مع تخطيط مدمج للهاتف، Chrome Custom Tabs، و `MediaSessionService` | ✅ مكتمل ومُتحقق (Full App on Emulator + `v0.1.0-alpha.1` + CI Green) |
 | Beta (`v0.2.0-beta`) | **B1** | اختبار وتفعيل منظومة الصوت الكاملة (FLAC 24-bit، EQ 6/12، Crossfade، Loudness، Shuffle، Undo، Sessions) | ✅ مكتمل ومُتحقق (Full Audio/DSP + Fuzz + Emulator + CI Green) |
-| Beta (`v0.2.0-beta`) | **B2** | الكلمات المتزامنة، الأوفلاين، الملفات المحلية (SAF)، الاستكشاف، التاريخ، Friends، DJ، Canvas | ⏳ قيد الانتظار |
+| Beta (`v0.2.0-beta`) | **B2** | الكلمات المتزامنة، الأوفلاين، الملفات المحلية (SAF)، الاستكشاف، التاريخ، Friends، DJ، Canvas | ✅ مكتمل ومُتحقق (Lyrics/Readings + Offline Airplane Mode + SAF + Discover/Stats/Friends/DJ/Canvas + CI Green) |
 | Beta (`v0.2.0-beta`) | **B3** | Spotify Connect (`SMARTPHONE`)، الثيمات و CSS، الإضافات (`rquickjs`) وعزل Sandbox، اللغات | ⏳ قيد الانتظار |
 | Stable (`v1.0.0`) | **S1** | تحسين الأداء، إدارة الذاكرة/VRAM (`onTrimMemory`)، البطارية، واختبارات الإجهاد | ⏳ قيد الانتظار |
 | Stable (`v1.0.0`) | **S2** | التدقيق الأمني الشامل النهائي (`cargo-audit`, `cargo-deny`, Android Lint, R8/ProGuard) | ⏳ قيد الانتظار |
@@ -130,6 +130,51 @@
 
 ### الخطوة التالية
 - **Beta — B1:** اختبار وتفعيل منظومة الصوت الكاملة على أندرويد (اكتملت أدناه ✅).
+
+---
+
+## سجل المرحلة: Beta — B2 (الكلمات المتزامنة والرومنة، الأوفلاين، SAF، الاستكشاف، التاريخ، Friends، DJ، و H.264 Canvas)
+
+- **Version:** `0.2.0-beta.2` (`versionCode = 6`)
+- **Tested Commit SHA:** `2f6ab9d`
+- **CI Run URL:** https://github.com/ahmedjamalzaki/Mystify-Android/actions/runs/52569193304 (النتيجة: **Success** — **4/4 وظائف خضراء**)
+- **APK Artifact:** `mystify-android-beta-b2-debug-apk` (`59,567,463 bytes` — `sha256:a0d28e24dcf772897a54cc12c576bc2e2844ed7e4300b9bcde8cad4e73170356`)
+- **Screenshots Artifact:** `mystify-android-beta-b2-screenshots` (`194,532 bytes` — `sha256:fdbe987308c872054ace9099fe6d4c3aebb4fdc77d9f6df296c82270c0ba7041`)
+
+### ما تم تنفيذه في Beta — B2
+1. **جسر Android SAF المحصّن (`SafBridge.kt` + `SafBridgeTest.kt` + `MainActivity.kt` + `native.rs::android_saf` + `android_jni.rs`):**
+   - استبدال أدوات سطح المكتب (`zenity`/`kdialog`/`wl-copy`/`xclip`) بمنتقيات `ACTION_OPEN_DOCUMENT_TREE` و`ACTION_OPEN_DOCUMENT` مع صفر صلاحيات تخزين واسعة (`READ_EXTERNAL_STORAGE`/`READ_MEDIA_AUDIO`/`MANAGE_EXTERNAL_STORAGE`).
+   - فرض `SafPathPolicy` (حظر `..` و`/` و`\` و`:` وcontrol chars، التحقق من `canonicalFile` داخل `filesDir/mystify/saf_imports/`، قائمة امتدادات بيضاء، وحدود حجم قصوى للملفات).
+   - تخزين `SAF_CLASS_REF` كـ `GlobalRef` في `android_jni.rs` وربط `android_saf::validate_android_picked_path`.
+2. **تحصين وإصلاحات وحدات B2 الأساسية:**
+   - `crates/mystify/src/offline.rs`: توجيه `default_download_dir()` على أندرويد مباشرة إلى `user_data::data_dir().join("Downloads")`.
+   - `crates/mystify-core/src/canvas.rs` و`crates/mystify/src/canvas_codec.rs`: إضافة `is_safe_canvas_url` (HTTPS فقط بدون userinfo/`\`/control chars) و`MAX_CANVAS_BYTES = 24 MB`، إضافة `catch_unwind` وفحص `entries(data, stts, 8)`/`entries(data, ctts, 8)` وحدود أبعاد الفيديو، وفحص فك تشفير H.264 فعلي على الجهاز باستخدام `canvas_tiny.mp4` (`4.3 KB`).
+   - `crates/mystify-core/src/dj.rs`: تشديد `page_url()` لحظر `%2e` و`\` و`@` وحروف التحكم وإتاحة `is_trusted_page_url` و`is_valid_prompt`.
+   - `crates/mystify-core/src/friends.rs`: إتاحة `normalize_image_url` وتحصينها ضد `http://`/`javascript:`/`../`.
+   - `crates/mystify-core/src/downloads.rs` و`cache.rs`: اختبارات منع path traversal في أسماء الملفات المصدّرة ومفاتيح الكاش.
+   - `crates/mystify/src/discover.rs`: تحسين عرض أزرار Quick Discover للشاشات الضيقة (`< 360pt`).
+   - `crates/mystify-core/src/readings/mod.rs`: فصل اختبار القراءة اليابانية/الكورية/الصينية وإضافة معيار `perf_readings_offline_under_budget`.
+3. **بوابات الأمان واختبار المحاكي الحقيقي (`check_b2.{sh,ps1}` + `emulator_smoke_b2.sh`):**
+   - اجتياز **51/51** فحص أمان محلياً وعلى CI (`check_b2.{ps1,sh}`).
+   - اختبار الإقلاع البارد في **وضع الطيران (`airplane-mode enable`)** والتحقق من بقاء الأصول المثبتة والتطبيق يعمل بدون أي انهيار.
+
+### نتائج الاختبارات والأداء والأمان (Beta — B2 / `v0.2.0-beta.2`)
+- **CI Run #24 (`52569193304`) — 4/4 وظائف خضراء:**
+  - `Functional Tests & Performance Baseline`: ✅ (`10m 47s`)
+  - `Android Cross-Compile (.so) & Debug APK`: ✅ (`4m 37s`)
+  - `Security Gate & Dependency Audit`: ✅ (`10s`)
+  - `Android Emulator Smoke & Lifecycle Test`: ✅ (`1m 19s`)
+- **نتائج المحاكي الحقيقي (API 34 x86_64 SwiftShader — Run #23/#24):**
+  - `ok:true`, `stage:"beta-b2"`, `storage_ok:true`, `keystore_ok:true`, `tls_ok:true`, `playplay_ok:true`, `audio_host:"AAudio"`, `audio_b1_ok:true`, `player_b1_ok:true`, `lyrics_ok:true`, `readings_ok:true`, `offline_ok:true`, `local_saf_ok:true`, `discover_ok:true`, `stats_ok:true`, `friends_ok:true`, `dj_ok:true`, `canvas_ok:true`
+  - **On-Device DSP 10ms:** `148 us` (من `10,000 us`)
+  - **On-Device Offline Readings (JP/KR/CH):** `21 ms`
+  - **On-Device H.264 Canvas Decode (288×512 NV12):** `21–63 ms`
+  - **Airplane Mode Cold Launch (`enabled`):** `TotalTime: 1691 ms` (`offline_ok:true`)
+  - **الذاكرة:** `TOTAL PSS: 82.9 MB` (`82,899 KB`) | `TOTAL RSS: 188.6 MB` | `Native Heap: 22.2 MB` | `SWAP: 0 KB`
+  - **الاستقرار والأمان:** **0 انهيارات، 0 ANR، 0 تسريب توكنات في `logcat`** ✅
+
+### الخطوة التالية
+- **Beta — B3 (`v0.2.0-beta.3` Release):** إصلاح جذري لأداء الهواتف الاقتصادية (`rust-glass` + `app.rs` + `gpu/mod.rs` + async `SaveWorker` + تحسين الانتقالات)، إغلاق ثغرات أمان B3 (`remote_image_url`, `MAX_CSS_BYTES`, `QuickJS` limits/SSRF/header filtering, `plain_name`), تفعيل 13 لغة تلقائياً من أندرويد، التحقق من `Connect SMARTPHONE`، إضافة بار ضغط UI + Backend دائم، وإصدار **`v0.2.0-beta.3`** على GitHub Releases.
 
 ---
 

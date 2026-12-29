@@ -140,28 +140,60 @@ impl Language {
         }
         #[cfg(not(windows))]
         {
-            let env = ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
-                .iter()
-                .find_map(|k| std::env::var(k).ok())
-                .unwrap_or_default();
-            let locale = if env.is_empty() || env == "C" || env == "POSIX" {
-                #[cfg(target_os = "macos")]
-                {
-                    std::process::Command::new("defaults")
-                        .args(["read", "-g", "AppleLocale"])
-                        .output()
-                        .ok()
-                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-                        .unwrap_or_default()
-                }
-                #[cfg(not(target_os = "macos"))]
-                String::new()
+            let override_locale = SYSTEM_LOCALE
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let locale = if let Some(loc) = override_locale.filter(|s| !s.trim().is_empty()) {
+                loc
             } else {
-                env
+                let env = ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
+                    .iter()
+                    .find_map(|k| std::env::var(k).ok())
+                    .unwrap_or_default();
+                if env.is_empty() || env == "C" || env == "POSIX" {
+                    #[cfg(target_os = "macos")]
+                    {
+                        std::process::Command::new("defaults")
+                            .args(["read", "-g", "AppleLocale"])
+                            .output()
+                            .ok()
+                            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                            .unwrap_or_default()
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    String::new()
+                } else {
+                    env
+                }
             };
             Self::from_locale(&locale)
         }
     }
+}
+
+static SYSTEM_LOCALE: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Sets the host OS locale tag (e.g. Android `Locale.getDefault().toLanguageTag()`).
+pub fn set_system_locale(locale: String) {
+    let trimmed = locale.trim();
+    if !trimmed.is_empty() {
+        *SYSTEM_LOCALE.write().unwrap_or_else(|e| e.into_inner()) = Some(trimmed.to_owned());
+    }
+}
+
+pub(crate) fn b3_i18n_self_test() -> bool {
+    if Language::ALL.len() < 13 {
+        return false;
+    }
+    Language::ALL.iter().all(|&lang| {
+        let code = lang.code();
+        let native = lang.native_name();
+        !code.is_empty()
+            && !native.is_empty()
+            && Language::from_locale(code) == lang
+            && (lang == Language::English || catalog(lang).is_some_and(|c| !c.is_empty()))
+    })
 }
 
 type Catalog = HashMap<String, String>;

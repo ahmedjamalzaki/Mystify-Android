@@ -1,9 +1,10 @@
-//! Android native bridge crate for Mystify (`v0.2.0-beta.2`).
+//! Android native bridge crate for Mystify (`v0.2.0-beta.3`).
 //!
-//! Beta B2 hardens and verifies lyrics + offline romanization, offline
-//! downloads (Airplane Mode), scoped Android SAF local files with path
-//! traversal protection, Quick Discover, listening stats, Friend Activity,
-//! Spotify DJ, and pure-Rust H.264 Canvas decoding.
+//! Beta B3 delivers budget-phone performance optimizations across
+//! `vendor/rust-glass` and `crates/mystify`, Spotify Connect (`SMARTPHONE`),
+//! Liquid Glass & Flat themes + hardened custom CSS, sandboxed `rquickjs`
+//! extensions, 13-language Android locale detection, and the permanent
+//! UI + Backend stress & security suite.
 
 #[cfg(target_os = "android")]
 mod android_jni;
@@ -12,7 +13,7 @@ mod android_ui;
 
 pub const APP_NAME: &str = "Mystify";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const ANDROID_STAGE: &str = "beta-b2";
+pub const ANDROID_STAGE: &str = "beta-b3";
 
 /// Returns a short diagnostic string describing the linked Mystify core.
 pub fn bridge_summary() -> String {
@@ -30,7 +31,7 @@ mod tests {
     fn metadata_is_populated() {
         assert_eq!(APP_NAME, "Mystify");
         assert!(!APP_VERSION.is_empty());
-        assert_eq!(ANDROID_STAGE, "beta-b2");
+        assert_eq!(ANDROID_STAGE, "beta-b3");
         assert!(bridge_summary().contains(APP_VERSION));
     }
 
@@ -70,5 +71,15 @@ mod tests {
         assert!(mystify::android_saf::validate_android_picked_path("/data/user/0/../etc").is_none());
         assert!(mystify_core::canvas::is_safe_canvas_url("https://canvaz.scdn.co/a.mp4"));
         assert!(!mystify_core::canvas::is_safe_canvas_url("http://canvaz.scdn.co/a.mp4"));
+    }
+
+    #[test]
+    fn b3_stress_and_security_pass() {
+        mystify::set_system_locale("ja-JP".into());
+        assert_eq!(mystify::Language::detect(), mystify::Language::English); // cfg!(test) returns English
+        let ui = mystify::stress::run_ui_stress(20);
+        assert!(ui.ok, "UI stress failed: {ui:?}");
+        let be = mystify::stress::run_backend_stress();
+        assert!(be.ok, "Backend stress failed: {be:?}");
     }
 }

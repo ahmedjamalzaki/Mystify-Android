@@ -41,6 +41,7 @@ class MainActivity : GameActivity() {
                 WindowInsetsCompat.Type.ime()
             val bars = insets.getInsets(mask)
             AndroidPlatformBridge.updateSafeInsets(bars.top, bars.right, bars.bottom, bars.left)
+            NativeBridge.updateSafeInsets(bars.top, bars.right, bars.bottom, bars.left)
             ViewCompat.onApplyWindowInsets(view, insets)
         }
     }

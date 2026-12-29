@@ -4,6 +4,62 @@ pub use mystify_core::util::now_ms;
 mod covers;
 mod events;
 
+enum SaveMsg {
+    Write(Box<Preferences>, Box<Extras>),
+    Flush(mpsc::Sender<()>),
+}
+
+fn save_worker_sender() -> &'static mpsc::Sender<SaveMsg> {
+    static TX: std::sync::OnceLock<mpsc::Sender<SaveMsg>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<SaveMsg>();
+        let _ = std::thread::Builder::new()
+            .name("mystify-save-worker".into())
+            .spawn(move || {
+                while let Ok(msg) = rx.recv() {
+                    let mut pending: Option<(Box<Preferences>, Box<Extras>)> = None;
+                    let mut flushes: Vec<mpsc::Sender<()>> = Vec::new();
+                    match msg {
+                        SaveMsg::Write(p, e) => pending = Some((p, e)),
+                        SaveMsg::Flush(done) => flushes.push(done),
+                    }
+                    while let Ok(next) = rx.try_recv() {
+                        match next {
+                            SaveMsg::Write(p, e) => pending = Some((p, e)),
+                            SaveMsg::Flush(done) => flushes.push(done),
+                        }
+                    }
+                    if let Some((prefs, extra)) = pending {
+                        user_data::save_preferences(&prefs);
+                        if let Ok(bytes) = serde_json::to_vec(&*extra) {
+                            let path = extras_path();
+                            mystify_core::util::replace_file(&path, bytes);
+                        }
+                    }
+                    for done in flushes {
+                        let _ = done.send(());
+                    }
+                }
+            });
+        tx
+    })
+}
+
+fn save_worker_enqueue(prefs: Preferences, extra: Extras) {
+    let _ = save_worker_sender().send(SaveMsg::Write(Box::new(prefs), Box::new(extra)));
+}
+
+fn save_worker_flush(timeout: Duration) {
+    let (tx, rx) = mpsc::channel();
+    if save_worker_sender().send(SaveMsg::Flush(tx)).is_ok() {
+        let _ = rx.recv_timeout(timeout);
+    }
+}
+
+pub(crate) fn remote_image_url_safe(raw: &str) -> bool {
+    remote_image_url(raw).is_some()
+}
+
 fn extras_path() -> PathBuf {
     user_data::data_dir().join("interface.json")
 }
@@ -62,16 +118,54 @@ pub fn iso(ms: u64) -> String {
 }
 
 fn remote_image_url(raw: &str) -> Option<String> {
-    if let Some(id) = raw.strip_prefix("spotify:image:") {
-        return Some(format!("https://i.scdn.co/image/{id}"));
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || trimmed.chars().any(|c| c.is_control() || c == '\\')
+    {
+        return None;
     }
-    if raw.starts_with("https://") || raw.starts_with("http://") {
-        return Some(raw.into());
+    if let Some(id) = trimmed.strip_prefix("spotify:image:") {
+        return (!id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric()))
+            .then(|| format!("https://i.scdn.co/image/{id}"));
     }
-    if raw.len() >= 32 && raw.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Some(format!("https://i.scdn.co/image/{raw}"));
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        return (!authority.is_empty() && !authority.contains('@'))
+            .then(|| trimmed.to_owned());
+    }
+    if trimmed.len() >= 32 && trimmed.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Some(format!("https://i.scdn.co/image/{trimmed}"));
     }
     None
+}
+
+#[cfg(test)]
+mod remote_image_tests {
+    use super::remote_image_url;
+
+    #[test]
+    fn remote_image_url_blocks_http_and_traversal() {
+        assert_eq!(
+            remote_image_url("https://i.scdn.co/image/abc123").as_deref(),
+            Some("https://i.scdn.co/image/abc123")
+        );
+        assert_eq!(
+            remote_image_url("spotify:image:ab12CD34").as_deref(),
+            Some("https://i.scdn.co/image/ab12CD34")
+        );
+        for bad in [
+            "http://i.scdn.co/image/abc123",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://user:pass@i.scdn.co/image/a",
+            "https://i.scdn.co/a\\b",
+            "https://i.scdn.co/a\nb",
+            "spotify:image:../evil",
+        ] {
+            assert!(remote_image_url(bad).is_none(), "expected rejection for {bad:?}");
+        }
+    }
 }
 
 fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Track {
@@ -590,8 +684,7 @@ impl Desk {
             return;
         }
         self.remember_playback(&self.player.snapshot());
-        user_data::save_preferences(&self.prefs);
-        self.write_interface(&extras_path());
+        save_worker_enqueue(self.prefs.clone(), self.extra.clone());
     }
 
     /// Saves only the current playback position on a background thread so periodic ticks never
@@ -636,6 +729,9 @@ impl Desk {
         // Signing out stops playback but keeps the listening position for the
         // same account, just like closing and reopening the app.
         self.save();
+        if !cfg!(test) {
+            save_worker_flush(Duration::from_secs(2));
+        }
         self.extensions.close();
         self.history_log.close();
         self.connect.close();

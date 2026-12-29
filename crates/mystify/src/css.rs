@@ -290,10 +290,21 @@ pub fn ensure_template(path: &Path) {
     }
 }
 
+/// Maximum custom CSS file size accepted by the parser (256 KiB).
+pub const MAX_CSS_BYTES: usize = 256 * 1024;
+
 pub fn open_folder(path: &Path) {
+    #[cfg(target_os = "android")]
+    {
+        let _ = path;
+        return;
+    }
+    #[cfg(not(target_os = "android"))]
     use std::process::Command;
 
+    #[cfg(not(target_os = "android"))]
     ensure_template(path);
+    #[cfg(not(target_os = "android"))]
     let Some(parent) = path.parent() else { return };
     #[cfg(windows)]
     {
@@ -315,12 +326,18 @@ pub fn open_folder(path: &Path) {
         }
         let _ = open.spawn();
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     let _ = Command::new("xdg-open").arg(parent).spawn();
 }
 
 /// Open a local file with the system default application.
 pub fn open_file(path: &Path) {
+    #[cfg(target_os = "android")]
+    {
+        let _ = path;
+        return;
+    }
+    #[cfg(not(target_os = "android"))]
     ensure_template(path);
     #[cfg(windows)]
     {
@@ -357,7 +374,7 @@ pub fn open_file(path: &Path) {
     {
         let _ = std::process::Command::new("open").arg(path).spawn();
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     {
         let _ = std::process::Command::new("xdg-open").arg(path).spawn();
     }
@@ -415,6 +432,12 @@ impl CssWatcher {
     }
 
     fn read_theme(path: &Path) -> CustomTheme {
+        let Ok(meta) = std::fs::metadata(path) else {
+            return CustomTheme::default();
+        };
+        if !meta.is_file() || meta.len() > MAX_CSS_BYTES as u64 {
+            return CustomTheme::default();
+        }
         std::fs::read_to_string(path)
             .ok()
             .map(|raw| parse_css_with_stats(&raw).0)
@@ -524,6 +547,9 @@ impl Drop for CssWatcher {
 }
 
 pub fn parse_css_with_stats(input: &str) -> (CustomTheme, usize) {
+    if input.len() > MAX_CSS_BYTES {
+        return (CustomTheme::default(), 0);
+    }
     let cleaned = strip_comments(input);
     let mut vars: HashMap<String, String> = HashMap::new();
     let mut rules: Vec<(Vec<String>, Vec<(String, String)>)> = Vec::new();

@@ -619,7 +619,7 @@ impl<A: App> Host<A> {
         let cpu = cfg!(windows) && self.ctx.paint.software;
         config.present_mode =
             if o.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
-        config.desired_maximum_frame_latency = 1;
+        config.desired_maximum_frame_latency = if cfg!(target_os = "android") { 2 } else { 1 };
         let corner = round_corners(&window, &caps, &mut config, self.app.corner_radius());
         if !cpu { surface.configure(&gpu.device, &config); }
         let renderer = (!cpu).then(|| Renderer::new(&gpu, format));
@@ -761,7 +761,7 @@ impl<A: App> Host<A> {
         let size = vec2(width as f32, height as f32) / ppp;
         #[cfg(target_os = "android")]
         {
-            let px = crate::android_hooks::safe_insets_px();
+            let px = crate::android_hooks::cached_safe_insets_px();
             let s = ppp.max(0.25);
             self.ctx.safe_insets = [px[0] / s, px[1] / s, px[2] / s, px[3] / s];
         }
@@ -820,6 +820,7 @@ impl<A: App> Host<A> {
         // Presenting costs more than the interface does, so a frame like the last one is left out.
         let news = !self.ctx.uploads.is_empty() || self.ctx.text.has_news();
         let mut same = false;
+        let mut uploads_left = false;
         if let Some(renderer) = &mut live.renderer {
             let data = self.ctx.paint.data.hash(if live.corner <= 0.0 { 0.0 } else { live.corner * ppp });
             same = std::mem::replace(&mut self.last_data, (data, renderer.quality_step())) == (data, renderer.quality_step())
@@ -827,9 +828,12 @@ impl<A: App> Host<A> {
                 && !self.present
                 && !renderer.stats_pending()
                 && now - self.shown < SHOWN_FOR;
-            for u in self.ctx.uploads.drain(..) {
+            let max_uploads = if cfg!(target_os = "android") { 2 } else { usize::MAX };
+            let take = self.ctx.uploads.len().min(max_uploads);
+            for u in self.ctx.uploads.drain(..take) {
                 renderer.upload_image(u);
             }
+            uploads_left = !self.ctx.uploads.is_empty();
             for id in self.ctx.removed_images.drain(..) {
                 renderer.remove_image(id);
             }
@@ -884,6 +888,18 @@ impl<A: App> Host<A> {
         }
         let encode_ms = enc.elapsed().as_secs_f32() * 1000.0;
         self.info.encode_ms = smooth(self.info.encode_ms, encode_ms);
+        if !same {
+            if let Some(renderer) = &mut live.renderer {
+                let area = u64::from(width) * u64::from(height);
+                if !renderer.has_gpu_timing() && area > 0 && self.info.gpu.redrawn_px * 4 >= area {
+                    renderer.feed_frame_time_ms(ui_ms + encode_ms);
+                }
+            }
+        }
+        if uploads_left {
+            self.redraw = true;
+            self.ctx.request_repaint();
+        }
 
         let last = FrameTimes { ui_ms, encode_ms, gpu_ms: self.info.gpu.gpu_ms_last, interval_ms: interval };
         self.info.last = last;

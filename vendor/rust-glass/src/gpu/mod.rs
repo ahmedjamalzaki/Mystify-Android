@@ -27,8 +27,13 @@ const PAD: u32 = 32;
 const MAX_PROBES: u64 = 512;
 const INFO_STRIDE: u64 = 256;
 const MAX_PASSES: u64 = 64;
-/// Format of the half resolution target. It needs a real alpha channel.
-const HALF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Format of the half resolution target. On Android use `Rgba8Unorm` to cut
+/// mobile bandwidth & VRAM in half on tile-based GPUs (Mali/Adreno/PowerVR).
+const HALF_FORMAT: wgpu::TextureFormat = if cfg!(target_os = "android") {
+    wgpu::TextureFormat::Rgba8Unorm
+} else {
+    wgpu::TextureFormat::Rgba16Float
+};
 /// Glass blurred by at least this many pixels has a smooth inside, drawn at
 /// half resolution.
 const HALF_BLUR: f32 = 6.0;
@@ -419,6 +424,7 @@ const DAMAGE_TILE: f32 = 32.0;
 struct Damage {
     w: usize,
     h: usize,
+    tile: f32,
     tiles: Vec<u64>,
     prev: Vec<u64>,
     masks: Vec<u64>,
@@ -442,10 +448,15 @@ struct Found {
 }
 
 impl Damage {
+    fn tile_size(&self) -> f32 {
+        if self.tile > 0.0 { self.tile } else { DAMAGE_TILE }
+    }
+
     /// Tiles under `r`: first and last column and row, the last ones excluded.
     fn span(&self, r: &Px) -> (usize, usize, usize, usize) {
-        let f = |v: f32, n: usize| ((v / DAMAGE_TILE).max(0.0) as usize).min(n);
-        let c = |v: f32, n: usize| ((v / DAMAGE_TILE).ceil().max(0.0) as usize).min(n);
+        let tile = self.tile_size();
+        let f = |v: f32, n: usize| ((v / tile).max(0.0) as usize).min(n);
+        let c = |v: f32, n: usize| ((v / tile).ceil().max(0.0) as usize).min(n);
         (f(r.x0, self.w), f(r.y0, self.h), c(r.x1, self.w), c(r.y1, self.h))
     }
 
@@ -473,9 +484,14 @@ impl Damage {
     /// Returns what to draw again, or `None` when nothing changed. The first
     /// frame, and any after [`Self::valid`] was cleared, is drawn in full.
     fn find(&mut self, data: &DrawData, plan: &Plan, screen: Px) -> Option<Found> {
-        let (w, h) = ((screen.x1 / DAMAGE_TILE).ceil() as usize, (screen.y1 / DAMAGE_TILE).ceil() as usize);
-        if (w, h) != (self.w, self.h) {
-            (self.w, self.h) = (w, h);
+        let tile = if cfg!(target_os = "android") {
+            DAMAGE_TILE * data.ppp.clamp(1.0, 2.0)
+        } else {
+            DAMAGE_TILE
+        };
+        let (w, h) = ((screen.x1 / tile).ceil() as usize, (screen.y1 / tile).ceil() as usize);
+        if (w, h) != (self.w, self.h) || (self.tile - tile).abs() > f32::EPSILON {
+            (self.w, self.h, self.tile) = (w, h, tile);
             self.valid = false;
         }
         let mut gh = hash_bytes(0, bytemuck::cast_slice(&data.clear));
@@ -560,8 +576,8 @@ impl Damage {
         for y in 0..h {
             for x in 0..w {
                 if self.tiles[y * w + x] != self.prev[y * w + x] {
-                    let (fx, fy) = (x as f32 * DAMAGE_TILE, y as f32 * DAMAGE_TILE);
-                    area = area.union(&Px { x0: fx, y0: fy, x1: fx + DAMAGE_TILE, y1: fy + DAMAGE_TILE });
+                    let (fx, fy) = (x as f32 * tile, y as f32 * tile);
+                    area = area.union(&Px { x0: fx, y0: fy, x1: fx + tile, y1: fy + tile });
                 }
             }
         }
@@ -630,19 +646,30 @@ const TILE: f32 = 8.0;
 struct Grid {
     w: usize,
     h: usize,
+    tile: f32,
     cells: Vec<[u8; 2]>,
 }
 
+fn grid_tile_for(ppp: f32, android: bool) -> f32 {
+    if android {
+        (TILE * ppp.max(1.0)).clamp(TILE, 24.0)
+    } else {
+        TILE
+    }
+}
+
 impl Grid {
-    fn reset(&mut self, screen: Px) {
-        self.w = (screen.x1 / TILE).ceil() as usize;
-        self.h = (screen.y1 / TILE).ceil() as usize;
+    fn reset(&mut self, screen: Px, ppp: f32) {
+        self.tile = grid_tile_for(ppp, cfg!(target_os = "android"));
+        self.w = (screen.x1 / self.tile).ceil() as usize;
+        self.h = (screen.y1 / self.tile).ceil() as usize;
         self.cells.clear();
         self.cells.resize(self.w * self.h, [0; 2]);
     }
     fn span(&self, r: &Px) -> (usize, usize, usize, usize) {
-        let f = |v: f32, n: usize| ((v / TILE).max(0.0) as usize).min(n);
-        let c = |v: f32, n: usize| ((v / TILE).ceil().max(0.0) as usize).min(n);
+        let tile = if self.tile > 0.0 { self.tile } else { TILE };
+        let f = |v: f32, n: usize| ((v / tile).max(0.0) as usize).min(n);
+        let c = |v: f32, n: usize| ((v / tile).ceil().max(0.0) as usize).min(n);
         (f(r.x0, self.w), f(r.y0, self.h), c(r.x1, self.w), c(r.y1, self.h))
     }
     fn query(&self, r: &Px) -> (u8, u8) {
@@ -1200,7 +1227,13 @@ impl Renderer {
             scratch: Scratch::default(),
             stats_out: Vec::new(),
             quality: Quality::Auto,
-            auto: AutoQuality::default(),
+            // Start Android in Reduced (Liquid Glass without costly shadows) and
+            // adapt down to Low or up to Full based on measured frame time.
+            auto: AutoQuality {
+                step: u32::from(cfg!(target_os = "android")),
+                over: 0,
+                under: 0,
+            },
             frame_stats: FrameStats::default(),
             corner: 0.0,
         };
@@ -1289,6 +1322,7 @@ impl Renderer {
     pub fn add_image(&mut self, w: u32, h: u32, rgba: &[u8]) -> ImageId {
         assert_eq!(rgba.len(), (w * h * 4) as usize, "image data does not match its size");
         let levels = 32 - w.max(h).max(1).leading_zeros();
+        let levels = if cfg!(target_os = "android") { levels.min(4) } else { levels };
         let t = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("image"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -1577,7 +1611,7 @@ impl Renderer {
 
     /// Plans into `plan`, reusing what it holds from the last frame.
     fn plan_into(data: &DrawData, screen: Px, grid: &mut Grid, plan: &mut Plan) {
-        grid.reset(screen);
+        grid.reset(screen, data.ppp);
         let Plan { passes, shapes, pass_shapes, spare } = plan;
         for mut p in passes.drain(..) {
             p.items.clear();
@@ -1733,6 +1767,18 @@ impl Renderer {
         if self.quality == Quality::Auto { self.auto.step } else { self.quality.step() }
     }
 
+    pub fn has_gpu_timing(&self) -> bool {
+        self.timing.is_some()
+    }
+
+    /// CPU/wall-clock fallback for `Quality::Auto` on mobile GPUs without `TIMESTAMP_QUERY`.
+    pub fn feed_frame_time_ms(&mut self, ms: f32) {
+        if self.quality == Quality::Auto && self.timing.is_none() && ms.is_finite() && ms >= 0.0 && self.auto.feed(ms) {
+            self.damage.valid = false;
+            log::debug!("quality step {} after CPU frame of {ms:.1} ms", self.auto.step);
+        }
+    }
+
     pub fn stats_pending(&self) -> bool {
         self.readbacks.iter().any(|r| r.state.load(Ordering::Acquire) != 0)
     }
@@ -1863,6 +1909,7 @@ impl Renderer {
             let start = captures.len();
             captures.extend_from_slice(caps);
             capture_ranges.push(start..captures.len());
+            let lod = if self.quality_step() >= 2 { lod.min(4) } else { lod };
             lods.push(lod);
             probe_ranges.push(first..probe_list.len() as u32);
         }
@@ -2203,21 +2250,91 @@ impl Renderer {
     }
 }
 
-/// Box filtered half size image.
+/// Box filtered half size image (fast RGBA pixel loop without per-channel closures).
 fn halve(src: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
     let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
-    for y in 0..nh {
-        for x in 0..nw {
-            let (x0, y0) = ((x * 2).min(w - 1), (y * 2).min(h - 1));
-            let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-            for c in 0..4 {
-                let at = |x: u32, y: u32| src[((y * w + x) * 4 + c) as usize] as u32;
-                out.push(((at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1) + 2) / 4) as u8);
-            }
+    let mut out = vec![0u8; (nw * nh * 4) as usize];
+    let stride = w as usize * 4;
+    let max_x = (w.saturating_sub(1)) as usize;
+    let max_y = (h.saturating_sub(1)) as usize;
+    for y in 0..nh as usize {
+        let y0 = (y * 2).min(max_y) * stride;
+        let y1 = (y * 2 + 1).min(max_y) * stride;
+        let row_out = y * nw as usize * 4;
+        for x in 0..nw as usize {
+            let x0 = (x * 2).min(max_x) * 4;
+            let x1 = (x * 2 + 1).min(max_x) * 4;
+            let dst = row_out + x * 4;
+            let p00 = &src[y0 + x0..y0 + x0 + 4];
+            let p10 = &src[y0 + x1..y0 + x1 + 4];
+            let p01 = &src[y1 + x0..y1 + x0 + 4];
+            let p11 = &src[y1 + x1..y1 + x1 + 4];
+            out[dst] = ((u32::from(p00[0]) + u32::from(p10[0]) + u32::from(p01[0]) + u32::from(p11[0]) + 2) >> 2) as u8;
+            out[dst + 1] = ((u32::from(p00[1]) + u32::from(p10[1]) + u32::from(p01[1]) + u32::from(p11[1]) + 2) >> 2) as u8;
+            out[dst + 2] = ((u32::from(p00[2]) + u32::from(p10[2]) + u32::from(p01[2]) + u32::from(p11[2]) + 2) >> 2) as u8;
+            out[dst + 3] = ((u32::from(p00[3]) + u32::from(p10[3]) + u32::from(p01[3]) + u32::from(p11[3]) + 2) >> 2) as u8;
         }
     }
     (nw, nh, out)
+}
+
+/// CPU-only stress benchmark exercising the real `Grid` overlap planner and `Damage` differ.
+/// Returns `(avg_us, p95_us, max_us)` over `frames` synthetic frames.
+pub fn bench_plan_and_damage(
+    screen_w: f32,
+    screen_h: f32,
+    ppp: f32,
+    glass_count: usize,
+    shape_count: usize,
+    frames: usize,
+) -> (u64, u64, u64) {
+    let screen = Px { x0: 0.0, y0: 0.0, x1: screen_w.max(64.0), y1: screen_h.max(64.0) };
+    let mut grid = Grid::default();
+    let mut plan = Plan::default();
+    let mut damage = Damage::default();
+    let mut samples = Vec::with_capacity(frames.max(1));
+
+    for frame in 0..frames.max(1) {
+        let mut d = DrawData { ppp: ppp.max(1.0), ..Default::default() };
+        let scroll = (frame as f32 * 18.0) % screen_h.max(64.0);
+        for i in 0..shape_count {
+            let y = ((i as f32 * 56.0) + scroll) % (screen_h + 120.0) - 60.0;
+            let mut s: ShapeInst = Zeroable::zeroed();
+            s.rect = [16.0, y, (screen_w - 16.0).max(32.0), y + 48.0];
+            s.clip = [0.0, 0.0, screen_w, screen_h];
+            let at = d.shapes.len() as u32;
+            d.shapes.push(s);
+            d.cmds.push(Cmd::Shapes { start: at, end: at + 1, image: ImageId(0) });
+        }
+        for g_idx in 0..glass_count {
+            let mut g: GlassInst = Zeroable::zeroed();
+            g.clip = [0.0, 0.0, screen_w, screen_h];
+            g.blur = 24.0;
+            g.opacity = 1.0;
+            g.shape_start = d.gshapes.len() as u32;
+            g.shape_count = 1;
+            let y = (g_idx as f32 * 96.0 + 48.0).min((screen_h - 40.0).max(40.0));
+            let mut gs: GShapeInst = Zeroable::zeroed();
+            gs.center = [screen_w * 0.5, y];
+            gs.half = [(screen_w * 0.44).max(24.0), 34.0];
+            g.bounds = [gs.center[0] - gs.half[0], y - 34.0, gs.center[0] + gs.half[0], y + 34.0];
+            d.gshapes.push(gs);
+            d.cmds.push(Cmd::Glass { index: d.glasses.len() as u32, probe: u32::MAX });
+            d.glasses.push(g);
+        }
+
+        let t0 = std::time::Instant::now();
+        Renderer::plan_into(&d, screen, &mut grid, &mut plan);
+        let _ = damage.find(&d, &plan, screen);
+        samples.push(t0.elapsed().as_micros() as u64);
+    }
+
+    samples.sort_unstable();
+    let sum: u64 = samples.iter().sum();
+    let avg = sum / samples.len() as u64;
+    let p95 = samples[(samples.len() * 95 / 100).min(samples.len() - 1)];
+    let max = *samples.last().unwrap_or(&0);
+    (avg, p95, max)
 }
 
 #[cfg(test)]
@@ -2471,5 +2588,16 @@ mod tests {
         let p = plan(&d);
         assert_eq!(p.passes.len(), 3);
         assert!(matches!(p.passes[2].items[..], [Item::Glass(1)]));
+    }
+
+    #[test]
+    fn android_grid_tile_scales_with_dpi() {
+        assert_eq!(grid_tile_for(3.0, false), 8.0);
+        assert_eq!(grid_tile_for(1.0, true), 8.0);
+        assert_eq!(grid_tile_for(2.0, true), 16.0);
+        assert_eq!(grid_tile_for(3.0, true), 24.0);
+        assert_eq!(grid_tile_for(4.5, true), 24.0);
+        let (avg, p95, max) = bench_plan_and_damage(1080.0, 2400.0, 3.0, 6, 80, 10);
+        assert!(p95 >= avg && max >= p95);
     }
 }

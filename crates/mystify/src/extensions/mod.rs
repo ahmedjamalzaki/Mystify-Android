@@ -682,12 +682,43 @@ fn allowed(url: &reqwest::Url) -> Result<(), &'static str> {
     if url.scheme() != "https" {
         return Err("Only https:// addresses can be opened");
     }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("Addresses with embedded credentials cannot be opened");
+    }
     let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase();
     let near = match host.parse() {
         Ok(ip) => nearby(ip),
         Err(_) => local_name(&host),
     };
     if near { Err(NEARBY) } else { Ok(()) }
+}
+
+fn is_forbidden_extension_header(name: &str, value: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty()
+        || name.chars().any(|c| c.is_control())
+        || value.chars().any(|c| c.is_control())
+    {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "host" | "cookie" | "authorization" | "proxy-authorization" | "content-length" | "transfer-encoding"
+    )
+}
+
+pub(crate) fn b3_sandbox_self_test() -> (bool, bool, bool, u64) {
+    let (basic_ok, watchdog_ok, ms) = engine::sandbox_probe();
+    let ssrf_ok = reqwest::Url::parse("https://api.example.com/v1").is_ok_and(|u| allowed(&u).is_ok())
+        && reqwest::Url::parse("http://example.com").is_ok_and(|u| allowed(&u).is_err())
+        && reqwest::Url::parse("https://user:pass@example.com").is_ok_and(|u| allowed(&u).is_err())
+        && reqwest::Url::parse("https://127.0.0.1/").is_ok_and(|u| allowed(&u).is_err())
+        && reqwest::Url::parse("https://169.254.169.254/").is_ok_and(|u| allowed(&u).is_err())
+        && is_forbidden_extension_header("Authorization", "Bearer secret")
+        && is_forbidden_extension_header("Cookie", "a=b")
+        && is_forbidden_extension_header("X-Test", "ok\r\nInjected: 1")
+        && !is_forbidden_extension_header("Accept", "application/json");
+    (basic_ok, watchdog_ok, ssrf_ok, ms)
 }
 const NEARBY: &str = "Addresses in the local network cannot be opened";
 fn local_name(host: &str) -> bool {
@@ -740,7 +771,9 @@ async fn download(http: reqwest::Client, r: engine::Request) -> Result<Value, St
     };
     let mut request = http.request(method, url);
     for (k, v) in &r.headers {
-        request = request.header(k, v)
+        if !is_forbidden_extension_header(k, v) {
+            request = request.header(k, v)
+        }
     }
     if let Some(body) = r.body {
         request = request.body(body)

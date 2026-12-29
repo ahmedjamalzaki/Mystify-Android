@@ -53,6 +53,7 @@ mod skin;
 #[cfg(test)]
 mod smoke;
 mod spotify;
+pub mod stress;
 mod themes;
 mod tray;
 mod page_cache;
@@ -101,6 +102,7 @@ enum Auth {
 pub use media::android_media;
 pub use native::android_saf;
 pub use connect::set_device_name;
+pub use i18n::{set_system_locale, Language};
 
 pub fn canvas_b2_self_test() -> (bool, u64) {
     #[cfg(any(not(windows), test))]
@@ -155,6 +157,16 @@ struct Mystify {
     a3_logged_first: bool,
     #[cfg(target_os = "android")]
     a3_logged_resumed: bool,
+    #[cfg(target_os = "android")]
+    stress_frames: u32,
+    #[cfg(target_os = "android")]
+    stress_ui_sum: f64,
+    #[cfg(target_os = "android")]
+    stress_ui_max: f32,
+    #[cfg(target_os = "android")]
+    stress_encode_sum: f64,
+    #[cfg(target_os = "android")]
+    stress_encode_max: f32,
     window: Option<Arc<Window>>,
     auth: Auth,
     /// Whether the last connect attempt started the browser device flow.
@@ -718,7 +730,7 @@ impl App for Mystify {
         {
             self.a3_suspended = true;
             self.a3_logged_resumed = false;
-            android_log("MYSTIFY_B2_SUSPENDED");
+            android_log("MYSTIFY_B3_SUSPENDED");
         }
     }
     fn woken(&mut self, ctx: &mut Context) {
@@ -758,16 +770,15 @@ impl App for Mystify {
         }
         #[cfg(target_os = "android")]
         android_log(&format!(
-            "MYSTIFY_B2_READY backend={} self_test={}",
+            "MYSTIFY_B3_READY backend={} self_test={}",
             ctx.graphics,
             ANDROID_SELF_TEST.get().map_or("{}", String::as_str)
         ));
     }
     fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
-        let poll_ms = if self.task.is_some()
-            || self.desk.is_none()
-            || self.desk.as_ref().is_some_and(|d| d.extra.custom_css)
-        {
+        // CssWatcher already runs on a background thread and wakes the window on file change,
+        // so custom_css no longer needs a 400ms idle wake loop.
+        let poll_ms = if self.task.is_some() || self.desk.is_none() {
             400
         } else if self.desk.as_ref().is_some_and(|d| d.audio.is_playing() || d.audio.audio_loading) {
             1500
@@ -910,25 +921,50 @@ impl App for Mystify {
                 self.a3_logged_first = true;
                 ctx.request_repaint();
                 android_log(&format!(
-                    "MYSTIFY_B2_FRAME frame={} ui_ms={:.2} encode_ms={:.2} backend={} self_test={}",
+                    "MYSTIFY_B3_FRAME frame={} ui_ms={:.2} encode_ms={:.2} quality={:?} backend={} self_test={}",
                     self.a3_frames,
                     info.last.ui_ms,
                     info.last.encode_ms,
+                    info.gpu.quality,
                     ctx.graphics,
                     ANDROID_SELF_TEST.get().map_or("{}", String::as_str)
                 ));
             } else if self.a3_frames == 2 {
                 android_log(&format!(
-                    "MYSTIFY_B2_PERF frame={} ui_ms={:.2} encode_ms={:.2} interval_ms={:.2}",
-                    self.a3_frames, info.last.ui_ms, info.last.encode_ms, info.last.interval_ms
+                    "MYSTIFY_B3_PERF frame={} ui_ms={:.2} encode_ms={:.2} interval_ms={:.2} quality={:?}",
+                    self.a3_frames, info.last.ui_ms, info.last.encode_ms, info.last.interval_ms, info.gpu.quality
                 ));
             } else if self.a3_suspended && !self.a3_logged_resumed {
                 self.a3_suspended = false;
                 self.a3_logged_resumed = true;
                 android_log(&format!(
-                    "MYSTIFY_B2_RESUMED_FRAME frame={} ui_ms={:.2} encode_ms={:.2}",
-                    self.a3_frames, info.last.ui_ms, info.last.encode_ms
+                    "MYSTIFY_B3_RESUMED_FRAME frame={} ui_ms={:.2} encode_ms={:.2} quality={:?}",
+                    self.a3_frames, info.last.ui_ms, info.last.encode_ms, info.gpu.quality
                 ));
+            }
+            if self.a3_frames > 1 {
+                self.stress_frames += 1;
+                self.stress_ui_sum += f64::from(info.last.ui_ms);
+                self.stress_ui_max = self.stress_ui_max.max(info.last.ui_ms);
+                self.stress_encode_sum += f64::from(info.last.encode_ms);
+                self.stress_encode_max = self.stress_encode_max.max(info.last.encode_ms);
+                if self.stress_frames >= 30 {
+                    let n = f64::from(self.stress_frames);
+                    android_log(&format!(
+                        "MYSTIFY_B3_STRESS_STATS frames={} avg_ui_ms={:.2} max_ui_ms={:.2} avg_encode_ms={:.2} max_encode_ms={:.2} quality={:?}",
+                        self.stress_frames,
+                        self.stress_ui_sum / n,
+                        self.stress_ui_max,
+                        self.stress_encode_sum / n,
+                        self.stress_encode_max,
+                        info.gpu.quality,
+                    ));
+                    self.stress_frames = 0;
+                    self.stress_ui_sum = 0.0;
+                    self.stress_ui_max = 0.0;
+                    self.stress_encode_sum = 0.0;
+                    self.stress_encode_max = 0.0;
+                }
             }
         }
     }
@@ -1247,6 +1283,11 @@ pub fn run_android(android_app: android_activity::AndroidApp) -> Result<(), Stri
         a3_suspended: false,
         a3_logged_first: false,
         a3_logged_resumed: false,
+        stress_frames: 0,
+        stress_ui_sum: 0.0,
+        stress_ui_max: 0.0,
+        stress_encode_sum: 0.0,
+        stress_encode_max: 0.0,
         window: None,
         auth,
         auth_device: false,

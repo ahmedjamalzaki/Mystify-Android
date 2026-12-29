@@ -2,6 +2,7 @@ package com.mystify.android
 
 import android.content.Context
 import android.os.Build
+import java.util.Locale
 
 /**
  * JNI entry point into `libmystify_android.so`.
@@ -26,11 +27,23 @@ object NativeBridge {
         if (!loaded) return false
         val app = context.applicationContext
         val model = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Mystify Android"
+        val locale = Locale.getDefault().toLanguageTag().takeIf { it.isNotBlank() } ?: "en"
         return nativeInit(
             app,
             app.filesDir.absolutePath,
             app.cacheDir.absolutePath,
-            model
+            model,
+            locale
+        )
+    }
+
+    fun updateSafeInsets(top: Int, right: Int, bottom: Int, left: Int) {
+        if (!loaded) return
+        nativeUpdateSafeInsets(
+            top.coerceAtLeast(0).toFloat(),
+            right.coerceAtLeast(0).toFloat(),
+            bottom.coerceAtLeast(0).toFloat(),
+            left.coerceAtLeast(0).toFloat()
         )
     }
 
@@ -48,8 +61,17 @@ object NativeBridge {
         appContext: Context,
         filesDir: String,
         cacheDir: String,
-        deviceModel: String
+        deviceModel: String,
+        systemLocale: String
     ): Boolean
+
+    @JvmStatic
+    private external fun nativeUpdateSafeInsets(
+        top: Float,
+        right: Float,
+        bottom: Float,
+        left: Float
+    )
 
     @JvmStatic
     private external fun nativeBridgeSummary(): String
