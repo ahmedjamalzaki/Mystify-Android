@@ -49,9 +49,9 @@ object SafPathPolicy {
         if (raw == "." || raw == "..") return null
         if (raw.any { it.code < 0x20 || it.code == 0x7F }) return null
         if (raw.contains('/') || raw.contains('\\') || raw.contains(':')) return null
+        if (raw.startsWith(' ') || raw.endsWith('.') || raw.endsWith(' ')) return null
         val trimmed = raw.trim()
         if (trimmed.isEmpty() || trimmed == "." || trimmed == "..") return null
-        if (trimmed.endsWith('.') || trimmed.endsWith(' ')) return null
         if (trimmed.contains("..")) {
             // Allow double dots only inside safe filenames like "a..b.mp3", never as a segment.
             val dotParts = trimmed.split('/')

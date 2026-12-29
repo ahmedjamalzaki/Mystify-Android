@@ -99,11 +99,9 @@ enum Auth {
 }
 #[cfg(any(target_os = "android", test))]
 pub use media::android_media;
-#[cfg(any(target_os = "android", test))]
 pub use native::android_saf;
 pub use connect::set_device_name;
 
-#[cfg(any(target_os = "android", test))]
 pub fn canvas_b2_self_test() -> (bool, u64) {
     #[cfg(any(not(windows), test))]
     {
@@ -115,12 +113,10 @@ pub fn canvas_b2_self_test() -> (bool, u64) {
     }
 }
 
-#[cfg(any(target_os = "android", test))]
 pub fn discover_b2_self_test() -> bool {
     discover::b2_self_test()
 }
 
-#[cfg(any(target_os = "android", test))]
 pub fn stats_account_key_safe(user: &str) -> bool {
     let key = listening::account_key(user);
     key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())

@@ -12,7 +12,6 @@ use windows::{
 };
 
 /// Android Storage Access Framework (SAF) host hooks registered via JNI.
-#[cfg(any(target_os = "android", test))]
 pub mod android_saf {
     use std::path::{Component, Path};
     use std::sync::{Arc, OnceLock};
@@ -49,22 +48,27 @@ pub mod android_saf {
         Some(trimmed.to_owned())
     }
 
+    #[allow(dead_code)]
     fn sanitize(opt: Option<String>) -> Option<String> {
         opt.and_then(|s| validate_android_picked_path(&s))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn pick_folder() -> Option<String> {
         sanitize(HOOKS.get()?.pick_folder())
     }
 
+    #[allow(dead_code)]
     pub(crate) fn pick_image() -> Option<String> {
         sanitize(HOOKS.get()?.pick_image())
     }
 
+    #[allow(dead_code)]
     pub(crate) fn pick_extension() -> Option<String> {
         sanitize(HOOKS.get()?.pick_extension())
     }
 
+    #[allow(dead_code)]
     pub(crate) fn pick_theme() -> Option<String> {
         sanitize(HOOKS.get()?.pick_theme())
     }

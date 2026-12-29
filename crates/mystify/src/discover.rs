@@ -410,7 +410,6 @@ impl Desk {
 
 type Act = fn(&mut Desk, &mut Context);
 
-#[cfg(any(target_os = "android", test))]
 pub(crate) fn b2_self_test() -> bool {
     let long = Track {
         uri: "spotify:track:probe".into(),
