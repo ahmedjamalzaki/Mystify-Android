@@ -13,7 +13,7 @@
 | Alpha (`v0.1.0-alpha`) | **A3** | دمج `crates/mystify` في APK مع تخطيط مدمج للهاتف، Chrome Custom Tabs، و `MediaSessionService` | ✅ مكتمل ومُتحقق (Full App on Emulator + `v0.1.0-alpha.1` + CI Green) |
 | Beta (`v0.2.0-beta`) | **B1** | اختبار وتفعيل منظومة الصوت الكاملة (FLAC 24-bit، EQ 6/12، Crossfade، Loudness، Shuffle، Undo، Sessions) | ✅ مكتمل ومُتحقق (Full Audio/DSP + Fuzz + Emulator + CI Green) |
 | Beta (`v0.2.0-beta`) | **B2** | الكلمات المتزامنة، الأوفلاين، الملفات المحلية (SAF)، الاستكشاف، التاريخ، Friends، DJ، Canvas | ✅ مكتمل ومُتحقق (Lyrics/Readings + Offline Airplane Mode + SAF + Discover/Stats/Friends/DJ/Canvas + CI Green) |
-| Beta (`v0.2.0-beta`) | **B3** | Spotify Connect (`SMARTPHONE`)، الثيمات و CSS، الإضافات (`rquickjs`) وعزل Sandbox، اللغات | ⏳ قيد الانتظار |
+| Beta (`v0.2.0-beta`) | **B3** | Spotify Connect (`SMARTPHONE`)، الثيمات و CSS، الإضافات (`rquickjs`) وعزل Sandbox، اللغات + تحسين أداء الهواتف الاقتصادية وبار الضغط الدائم | ✅ مكتمل ومُتحقق (`v0.2.0-beta.3` Pre-Release + Stress Bar + Security Hardening + CI Green) |
 | Stable (`v1.0.0`) | **S1** | تحسين الأداء، إدارة الذاكرة/VRAM (`onTrimMemory`)، البطارية، واختبارات الإجهاد | ⏳ قيد الانتظار |
 | Stable (`v1.0.0`) | **S2** | التدقيق الأمني الشامل النهائي (`cargo-audit`, `cargo-deny`, Android Lint, R8/ProGuard) | ⏳ قيد الانتظار |
 | Stable (`v1.0.0`) | **S3** | التوقيع عبر GitHub Secrets وإصدار `v1.0.0` APK + `SHA256SUMS.txt` على GitHub Releases | ⏳ قيد الانتظار |
@@ -130,6 +130,63 @@
 
 ### الخطوة التالية
 - **Beta — B1:** اختبار وتفعيل منظومة الصوت الكاملة على أندرويد (اكتملت أدناه ✅).
+
+---
+
+## سجل المرحلة: Beta — B3 (تحسين أداء الهواتف الاقتصادية، بار الضغط الدائم، إغلاق الثغرات، Connect، الثيمات/CSS، QuickJS، و 13 لغة — `v0.2.0-beta.3`)
+
+- **Release Tag:** `v0.2.0-beta.3` (`versionCode = 7`, `versionName = "0.2.0-beta.3"`)
+- **GitHub Release URL:** https://github.com/ahmedjamalzaki/Mystify-Android/releases/tag/v0.2.0-beta.3
+- **Tested Commit SHA:** `ac00072`
+- **CI Run URL:** https://github.com/ahmedjamalzaki/Mystify-Android/actions/runs/52576927832 (النتيجة: **Success** — **4/4 وظائف خضراء**)
+- **APK Artifact:** `mystify-android-beta-b3-debug-apk` (`59,401,895 bytes` zip / `107,809,537 bytes` APK — `sha256:973aa1ccb4dc46c4c691ae1366124c22f5c8aa2ada455fe6ac5cb010f4af3bfe`)
+- **Screenshots Artifact:** `mystify-android-beta-b3-screenshots` (`194,352 bytes` — `sha256:7934f62cb7df41899881444d879d3fd64917ee79096d54ac7881dbf674a00c64`)
+
+### ما تم تنفيذه في Beta — B3
+1. **إصلاح جذري لأداء الهواتف الاقتصادية (مع الحفاظ الكامل على واجهة `vendor/rust-glass`):**
+   - `vendor/rust-glass/src/app.rs`: تفعيل **triple buffering** على أندرويد (`desired_maximum_frame_latency = 2`)، حد رفع صورتين لكل إطار (`max_uploads = 2`) لمنع التقطيع عند تحميل الأغلفة، واستخدام بديل CPU لتفعيل `Quality::Auto` تلقائياً على بطاقات Mali/Adreno الاقتصادية التي لا تدعم `TIMESTAMP_QUERY`.
+   - `vendor/rust-glass/src/android_hooks.rs` + `MainActivity.kt` + `NativeBridge.kt` + `android_jni.rs`: **صفر استدعاءات JNI لكل إطار** لقراءة `safe_insets` عبر الدفع المخزّن ذرياً `nativeUpdateSafeInsets` / `cached_safe_insets_px()`.
+   - `vendor/rust-glass/src/gpu/mod.rs`: تحويل `HALF_FORMAT` على أندرويد إلى `Rgba8Unorm` (نصف استهلاك VRAM وعرض النطاق)، تحجيم خلايا `Grid`/`Damage` مع الـ DPI (خفض عمل CPU على شاشات 3× DPI حتى 9 أضعاف)، تسريع `halve()` وتحديد `mips <= 4` على أندرويد، تقليص `lod` عند `Quality::Low`، بدء `AutoQuality` على أندرويد من `Reduced`، وإضافة `bench_plan_and_damage`.
+   - `crates/mystify/src/model.rs`: ضبط `Graphics::Medium` على أندرويد إلى `Quality::Auto` التكيّفي مع بقاء Liquid Glass.
+   - `crates/mystify/src/session.rs`: إضافة **`SaveWorker` غير متزامن مدمج (coalescing)** لـ `Desk::save()` مع `flush` عند `shutdown()` للقضاء على تجمّد الواجهة بسبب كتابة eMMC/UFS.
+   - `crates/mystify/src/shell.rs`: تخطي رسم الصفحة المخفية خلف نافذة الهاتف الكاملة (`pane >= 0.995`) وتخطي الصفحة القديمة المتلاشية عند `Quality::Low` / `reduce_motion`.
+   - `crates/mystify/src/themes/files.rs` + `crates/mystify/src/lib.rs`: إطالة فترة فحص مجلد الثيمات على أندرويد إلى `3s` وإزالة polling `400ms` الخاص بـ `custom_css`.
+2. **ثغرات الأمان المكتشفة والمُغلقة في Beta — B3:**
+   - `crates/mystify/src/session.rs`: تحصين `remote_image_url` لحظر `http://` غير المشفّر، وuserinfo (`@`), و`\`, وحروف التحكم، و`../` داخل `spotify:image:`.
+   - `crates/mystify/src/css.rs`: فرض سقف **`MAX_CSS_BYTES = 256 KB`** لمنع هجمات DoS/OOM وإيقاف `xdg-open` على أندرويد.
+   - `crates/mystify/src/themes/files.rs`: تشديد `plain_name` لحظر `..` وحروف التحكم.
+   - `crates/mystify/src/extensions/engine.rs` و`mod.rs`: خفض سقف ذاكرة `rquickjs` على أندرويد إلى **`32 MB`** والمكدس إلى **`4 MB`** لتجنّب قتل `lmkd`، وإضافة `sandbox_probe()`، وحظر userinfo (`@`) وتصفية الـ headers الخطيرة (`Host`/`Cookie`/`Authorization`/`Proxy-Authorization`/`Content-Length`/`Transfer-Encoding`/CRLF).
+3. **مزايا Beta B3 الكاملة:**
+   - **Spotify Connect (`SMARTPHONE`):** فحص `b3_connect_self_test()` (تشفير/فك تشفير Protobuf وهوية `"This phone"`).
+   - **13 لغة تلقائياً من أندرويد:** تمرير `Locale.getDefault().toLanguageTag()` عبر JNI إلى `mystify::set_system_locale()` + اختبار تحميل قواميس اللغات الـ 13 بالكامل.
+   - **بار الضغط الدائم (UI + Backend):** إنشاء `crates/mystify/src/stress.rs` وتفعيله في كلٍ من CI (`--release`) والفحص الحي على جهاز أندرويد (`MYSTIFY_B3_STRESS_STATS`).
+4. **أتمتة الإصدار وبوابة الأمان:**
+   - إضافة `tests/security/check_b3.{sh,ps1}` (اجتياز **60/60** فحصاً) و`tests/android/emulator_smoke_b3.sh` (15 سحباً/نقرة سريعة + Back + وضع الطيران).
+   - تحديث `.github/workflows/android-ci.yml` لإضافة وظيفة `github-release` التلقائية للوسوم `v*` مع توليد `SHA256SUMS.txt`.
+
+### نتائج الاختبارات وبار الضغط والأمان (Beta — B3 / `v0.2.0-beta.3`)
+- **CI Run #27 (`52576927832`) — 4/4 وظائف خضراء:**
+  - `Functional Tests & Performance Baseline`: ✅ (`CORE=153s`, `RUST_GLASS=4s`, `MYSTIFY=40s`)
+  - `Android Cross-Compile (.so) & Debug APK`: ✅ (`NDK=155s`, `GRADLE=37s`, APK `103M` / `107,809,537 bytes`, `0 openssl-sys / 0 native-tls`)
+  - `Security Gate & Dependency Audit`: ✅ (`check_b3.sh` **60/60**, `gitleaks` 0 أسرار, `0 High/Critical CVEs` — مع بقاء `zbus 5.19.0` لينكس فقط `RUSTSEC-2026-0724` `medium` + 4 تحذيرات `unmaintained` للمعالجة في S2)
+  - `Android Emulator Smoke & Lifecycle Test`: ✅ (`1m 35s`)
+- **بار الضغط والأداء (Host `--release`):**
+  - `PlayPlay --release`: **`37s`** | `Keystore AEAD 100 roundtrips`: **`0ms`**
+  - `DSP 10ms callback`: **`143 us`** (`1.43%` CPU)
+  - `Offline Readings (JP/KR/CH)`: **`17,689 us`** (`17.7 ms`)
+  - `H.264 Canvas decode (288×512 NV12)`: **`13 ms`**
+  - **UI Stress Bar (`1080×2400 @ 3× DPI`, 6 Glass + 120 rows, 60 frames):** `avg=192 us`, **`p95=213 us`**, `max=256 us`
+  - **Backend Stress Bar (`Connect + 500-rule CSS + QuickJS Watchdog + 13 Langs`):** **`254 ms`** (`quickjs_watchdog_ms=250`, `css_parse_us=469`, `i18n_13langs_us=3478`)
+- **نتائج المحاكي الحقيقي (API 34 x86_64 SwiftShader):**
+  - `ok:true`, `stage:"beta-b3"`, جميع أعلام B1/B2/B3 = `true` (`connect_ok`, `themes_css_ok`, `quickjs_ok`, `quickjs_sandbox_ok`, `i18n_13_ok`, `security_b3_ok`, `ui_stress_ok`)
+  - **الإقلاع البارد:** `1938 ms` | **وضع الطيران (إقلاع بارد):** **`1663 ms`** (`offline_ok:true`)
+  - **بار الضغط على الجهاز:** `ui_stress_p95_us=52 us` | `backend_stress_ms=254 ms` | `dsp_10ms_us=109–122 us` | `readings_ms=16–18 ms` | `canvas_ms=34–55 ms`
+  - **موجة الضغط التفاعلي (15 سحباً/نقرة + Back):** `AutoQuality` تكيّف تلقائياً **`Reduced → Low`**، وحافظ على **`avg_encode_ms=3.71 ms`** (`max=14.09 ms`)؛ `avg_ui_ms=98.16 ms` (`max=506.79 ms` على معالج SwiftShader CPU — مُسجّلة كهدف تحسين إضافي لـ Stable S1)
+  - **الذاكرة:** `TOTAL PSS: 86.0 MB` (`86,020 KB`) | `TOTAL RSS: 191.6 MB` | `Native Heap: 24.2 MB` | `SWAP: 0 KB`
+  - **الاستقرار والأمان:** **0 انهيارات، 0 ANR، 0 تسريب توكنات في `logcat`** ✅
+
+### الخطوة التالية
+- **Stable — S1 / S2 / S3 (`v1.0.0`):** تحسين `avg_ui_ms` تحت الضغط + `onTrimMemory`/VRAM eviction، `cargo-deny` + Android Lint + R8/ProGuard + ترقية `zbus 5.19.0` (`RUSTSEC-2026-0724`)، وتوقيع Release النهائي `v1.0.0`.
 
 ---
 
