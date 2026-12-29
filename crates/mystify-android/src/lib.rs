@@ -76,7 +76,7 @@ mod tests {
     #[test]
     fn b3_stress_and_security_pass() {
         mystify::set_system_locale("ja-JP".into());
-        assert_eq!(mystify::Language::detect(), mystify::Language::English); // cfg!(test) returns English
+        assert_eq!(mystify::Language::detect(), mystify::Language::Japanese);
         let ui = mystify::stress::run_ui_stress(20);
         assert!(ui.ok, "UI stress failed: {ui:?}");
         let be = mystify::stress::run_backend_stress();
