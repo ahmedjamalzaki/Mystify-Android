@@ -1128,6 +1128,16 @@ fn run_app() -> Result<(), String> {
         a3_logged_first: false,
         #[cfg(target_os = "android")]
         a3_logged_resumed: false,
+        #[cfg(target_os = "android")]
+        stress_frames: 0,
+        #[cfg(target_os = "android")]
+        stress_ui_sum: 0.0,
+        #[cfg(target_os = "android")]
+        stress_ui_max: 0.0,
+        #[cfg(target_os = "android")]
+        stress_encode_sum: 0.0,
+        #[cfg(target_os = "android")]
+        stress_encode_max: 0.0,
         window: None,
         auth,
         auth_device: false,

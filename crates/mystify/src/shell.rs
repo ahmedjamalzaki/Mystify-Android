@@ -1119,7 +1119,7 @@ impl Desk {
             let clip = if css::spotify() { body.expand2(vec2(if matches!(&self.route, Route::Search(q) if !q.is_empty()) { spotify::SIDE } else { 0. }, 0.)) } else { body.expand(42.) };
             ui.clip = clip;
             if let Some((_, _, inn, _)) = slide {
-                let skip_old = ctx.quality == Quality::Low || ctx.theme.reduce_motion;
+                let skip_old = ui.ctx.quality == Quality::Low || ui.ctx.theme.reduce_motion;
                 if !skip_old && old_a > 0.001 {
                     if let Some(old_route) = self.v.prev_route.clone() {
                         let old_page = self.v.prev_page.clone();
